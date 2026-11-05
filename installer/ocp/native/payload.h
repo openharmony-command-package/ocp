@@ -111,7 +111,7 @@ inline std::set<std::string> commands(const std::string &csv) {
     for (size_t start = 0;;) {
         size_t end = csv.find(',', start); std::string value = csv.substr(start, end - start);
         if (value.empty() || value == "." || value == ".." || value.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.+-") != std::string::npos
-            || value == "ocp" || value == "ocp-maker" || value == "ocp-bm" || !values.insert(value).second) fail("Invalid or reserved exported command");
+            || value == "ocp" || value == "ocp-maker" || value == "ocp-bm" || value == "ocp-sign" || value == "binary-sign-tool" || !values.insert(value).second) fail("Invalid or reserved exported command");
         if (end == std::string::npos) return values; start = end + 1;
     }
 }

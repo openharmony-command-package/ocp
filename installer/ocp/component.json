@@ -3,6 +3,12 @@
   "version": "0.5.0",
   "bootstrap": true,
   "source_dir": "build/runtime/{abi}",
-  "commands": {"ocp": "ocp.sh", "ocp-maker": "ocp-maker", "ocp-bm": "ocp-bm"},
+  "commands": {
+    "ocp": "ocp.sh",
+    "ocp-maker": "ocp-maker",
+    "ocp-bm": "ocp-bm",
+    "ocp-sign": "ocp-sign",
+    "binary-sign-tool": "ocp-sign"
+  },
   "command_types": {"ocp": "script"}
 }

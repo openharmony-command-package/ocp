@@ -46,6 +46,10 @@ def prepare(abi):
          '-std=c++17', '-fno-exceptions', '-fno-rtti', '-DJSON_NOEXCEPTION', '-O2', '-Wall', '-Wextra', '-Werror',
          *[f'-I{path}' for path in includes], Path(__file__).with_name('native')/'ocp_bm.cpp',
          '-lipc_capi', '-lability_access_control', '-ldl', '-lz', '-o', output/'ocp-bm'])
+    run([sdk/'native/llvm/bin/clang', f'--target={target}', f'--sysroot={sdk / "native/sysroot"}',
+         '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
+         Path(__file__).with_name('native')/'ocp_sign.c',
+         '-o', output/'ocp-sign'])
     (output/'LICENSE-JSON').write_text(header.read_text().split('#ifndef')[0])
     for name in PLATFORM:
         shutil.copy2(ROOT/'.cache'/name/'LICENSE', output/f'LICENSE-{name}')

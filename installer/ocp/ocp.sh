@@ -5,6 +5,7 @@ ocp_runtime=$(dirname "$(readlink -f "$0")")
 ocp_state=${OCP_STATE_DIR:-${TMPDIR:-/data/storage/el2/base/cache}/ocp}
 ocp_maker="$ocp_runtime/ocp-maker"
 ocp_bm="$ocp_runtime/ocp-bm"
+ocp_sign="$ocp_runtime/ocp-sign"
 ocp_tab=$(printf '\t')
 export OCP_CA_BUNDLE="$ocp_runtime/cacert.pem"
 mkdir -p "$ocp_state/cache" "$ocp_state/installed" "$ocp_state/taps" "$ocp_state/catalogs/generations" "$ocp_state/cellar" "$ocp_state/bin"
@@ -71,7 +72,7 @@ ocp_update() {
       ocp_url "$ocp_url_value"
       ocp_commands=${ocp_commands:-$ocp_tool}
       case "$ocp_commands" in *[!a-zA-Z0-9_.+,-]*) ocp_fail 'Invalid exported commands' ;; esac
-      case ",$ocp_commands," in *",ocp,"*|*",ocp-maker,"*|*",ocp-bm,"*) ocp_fail 'Catalog exports a reserved OCP command' ;; esac
+      case ",$ocp_commands," in *",ocp,"*|*",ocp-maker,"*|*",ocp-bm,"*|*",ocp-sign,"*|*",binary-sign-tool,"*) ocp_fail 'Catalog exports a reserved OCP command' ;; esac
       printf '%s/%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$ocp_source" "$ocp_tool" "$ocp_ver" "$ocp_abi" "$ocp_bundle" "$ocp_sha" "$ocp_url_value" "$ocp_latest" "$ocp_commands" >> "$ocp_pending/index.tsv"
     done < "$ocp_catalog/index.tsv"
     printf '%s\t%s\t%s\n' "$ocp_source" "$ocp_origin" "$(basename "$ocp_catalog")" >> "$ocp_pending/sources.tsv"
@@ -167,11 +168,18 @@ ocp_unlink_cellar() {
   rm -rf "$ocp_tool_root"
 }
 ocp_install_cellar() {
-  [ -f "$ocp_payload/payload.tar.gz" ] || ocp_fail 'Bottle has no payload.tar.gz for Cellar unpack'
+  [ -x "$ocp_sign" ] || ocp_fail 'Device ELF self-signer (ocp-sign) is missing; reinstall the OCP bootstrap'
   ocp_unlink_cellar
   ocp_keg="$ocp_state/cellar/$ocp_source/$ocp_tool/$ocp_ver"
   mkdir -p "$ocp_keg" "$ocp_state/bin"
-  tar -zxf "$ocp_payload/payload.tar.gz" -C "$ocp_keg"
+  if [ -f "$ocp_payload/payload.tar.gz" ]; then
+    tar -zxf "$ocp_payload/payload.tar.gz" -C "$ocp_keg"
+  elif [ -d "$ocp_payload/tools" ]; then
+    cp -R "$ocp_payload"/. "$ocp_keg"/
+  else
+    ocp_fail 'Bottle has neither payload.tar.gz nor tools/ directory'
+  fi
+  "$ocp_sign" --force "$ocp_keg"
   if [ -f "$ocp_keg/links.tsv" ]; then
     while IFS="$ocp_tab" read -r ocp_link_target ocp_link_source; do
       [ -n "$ocp_link_target" ] || continue
@@ -203,7 +211,7 @@ ocp_apply() {
       [ -x "$ocp_bm" ] || ocp_fail 'Device BMS adapter is missing; reinstall the OCP bootstrap'
       "$ocp_bm" uninstall "$ocp_bundle"
     fi
-  elif [ "${OCP_INSTALL_BACKEND:-cellar}" != bms ] && [ -f "$ocp_payload/payload.tar.gz" ]; then
+  elif [ "${OCP_INSTALL_BACKEND:-cellar}" != bms ] && { [ -f "$ocp_payload/payload.tar.gz" ] || [ -d "$ocp_payload/tools" ]; }; then
     ocp_install_cellar
   else
     [ -x "$ocp_bm" ] || ocp_fail 'Device BMS adapter is missing; reinstall the OCP bootstrap'
@@ -268,7 +276,11 @@ case "${1:-help}" in
       *) ocp_fail 'Usage: ocp tap add NAME URL | tap remove NAME | tap list' ;;
     esac ;;
   update) ocp_update ;;
-  doctor) "$ocp_bm" doctor ;;
+  doctor) "$ocp_bm" doctor; "$ocp_sign" --check "$ocp_sign" ;;
+  sign)
+    shift
+    [ $# -ge 1 ] || ocp_fail 'Usage: ocp sign PATH [OUTPUT] [--force] [--check] [--strip]'
+    "$ocp_sign" "$@" ;;
   sync) ocp_sync ;;
   install|upgrade)
     [ $# -ge 2 ] || ocp_fail 'Usage: ocp install TAP/TOOL [--version VERSION]'
@@ -279,28 +291,46 @@ case "${1:-help}" in
     # Sync uses shared shell variables; restore the selected catalog entry.
     ocp_package=$2; ocp_lookup; ocp_conflicts
     ocp_cached_payload="$ocp_state/cache/bottles/$ocp_sha"
-    if [ -f "$ocp_cached_payload/$ocp_tool.hap" ] && { [ "${OCP_INSTALL_BACKEND:-cellar}" = bms ] || [ -f "$ocp_cached_payload/payload.tar.gz" ]; }; then
+    if { [ "${OCP_INSTALL_BACKEND:-cellar}" != bms ] && [ -f "$ocp_cached_payload/payload.tar.gz" ]; } || { [ "${OCP_INSTALL_BACKEND:-cellar}" = bms ] && [ -f "$ocp_cached_payload/$ocp_tool.hap" ]; }; then
       ocp_payload=$ocp_cached_payload
     else
       [ "${OCP_OFFLINE:-0}" != 1 ] || ocp_fail 'Bottle is not available in the verified local cache'
       ocp_payload=$(ocp_fetch "$ocp_url_value")
     fi
-    [ -f "$ocp_payload/$ocp_tool.hap" ] || ocp_fail 'Bottle has no HAP'
-    ocp_actual=$(sha256sum "$ocp_payload/$ocp_tool.hap"); ocp_actual=${ocp_actual%% *}
-    [ "$ocp_actual" = "$ocp_sha" ] || ocp_fail 'HAP checksum mismatch'
-    if [ "$ocp_payload" != "$ocp_cached_payload" ]; then
-      mkdir -p "$ocp_cached_payload"
-      cp "$ocp_payload/$ocp_tool.hap" "$ocp_cached_payload/$ocp_tool.hap.new"
-      mv "$ocp_cached_payload/$ocp_tool.hap.new" "$ocp_cached_payload/$ocp_tool.hap"
-      if [ -f "$ocp_payload/payload.tar.gz" ]; then
+    if [ "${OCP_INSTALL_BACKEND:-cellar}" != bms ] && [ -f "$ocp_payload/payload.tar.gz" ]; then
+      if [ -f "$ocp_payload/$ocp_tool.hap" ]; then
+        ocp_actual=$(sha256sum "$ocp_payload/$ocp_tool.hap"); ocp_actual=${ocp_actual%% *}
+      else
+        ocp_actual=$(sha256sum "$ocp_payload/payload.tar.gz"); ocp_actual=${ocp_actual%% *}
+      fi
+      [ "$ocp_actual" = "$ocp_sha" ] || ocp_fail 'Bottle payload checksum mismatch'
+      if [ "$ocp_payload" != "$ocp_cached_payload" ]; then
+        mkdir -p "$ocp_cached_payload"
         cp "$ocp_payload/payload.tar.gz" "$ocp_cached_payload/payload.tar.gz.new"
         mv "$ocp_cached_payload/payload.tar.gz.new" "$ocp_cached_payload/payload.tar.gz"
+        if [ -f "$ocp_payload/$ocp_tool.hap" ]; then
+          cp "$ocp_payload/$ocp_tool.hap" "$ocp_cached_payload/$ocp_tool.hap.new"
+          mv "$ocp_cached_payload/$ocp_tool.hap.new" "$ocp_cached_payload/$ocp_tool.hap"
+        fi
+        if [ -f "$ocp_payload/receipt.json" ]; then
+          cp "$ocp_payload/receipt.json" "$ocp_cached_payload/receipt.json.new"
+          mv "$ocp_cached_payload/receipt.json.new" "$ocp_cached_payload/receipt.json"
+        fi
+        ocp_payload=$ocp_cached_payload
       fi
-      if [ -f "$ocp_payload/receipt.json" ]; then
-        cp "$ocp_payload/receipt.json" "$ocp_cached_payload/receipt.json.new"
-        mv "$ocp_cached_payload/receipt.json.new" "$ocp_cached_payload/receipt.json"
+    elif [ "${OCP_INSTALL_BACKEND:-cellar}" != bms ] && [ -d "$ocp_payload/tools" ]; then
+      :
+    elif [ -f "$ocp_payload/$ocp_tool.hap" ]; then
+      ocp_actual=$(sha256sum "$ocp_payload/$ocp_tool.hap"); ocp_actual=${ocp_actual%% *}
+      [ "$ocp_actual" = "$ocp_sha" ] || ocp_fail 'HAP checksum mismatch'
+      if [ "$ocp_payload" != "$ocp_cached_payload" ]; then
+        mkdir -p "$ocp_cached_payload"
+        cp "$ocp_payload/$ocp_tool.hap" "$ocp_cached_payload/$ocp_tool.hap.new"
+        mv "$ocp_cached_payload/$ocp_tool.hap.new" "$ocp_cached_payload/$ocp_tool.hap"
+        ocp_payload=$ocp_cached_payload
       fi
-      ocp_payload=$ocp_cached_payload
+    else
+      ocp_fail 'Bottle has no payload.tar.gz, tools/ directory, or HAP'
     fi
     ocp_apply install
     printf '%s\t%s\t%s\t%s\t%s\n' "$ocp_ver" "$ocp_bundle" "$ocp_sha" "$ocp_commands" "$ocp_package" > "$ocp_state/installed/$ocp_key.new"
@@ -328,6 +358,6 @@ case "${1:-help}" in
       IFS="$ocp_tab" read -r ocp_ver ocp_bundle ocp_sha ocp_commands ocp_package < "$ocp_receipt"
       printf '%s\t%s\n' "$ocp_package" "$ocp_ver"
     done ;;
-  help|--help|-h) echo 'Usage: ocp tap add NAME URL | tap remove NAME | tap list | update | sync | doctor | install TAP/TOOL [--version VERSION] | upgrade TAP/TOOL | uninstall TAP/TOOL | list' ;;
+  help|--help|-h) echo 'Usage: ocp tap add NAME URL | tap remove NAME | tap list | update | sync | doctor | sign PATH [OUTPUT] [--force] [--check] [--strip] | install TAP/TOOL [--version VERSION] | upgrade TAP/TOOL | uninstall TAP/TOOL | list' ;;
   *) ocp_fail "Unknown command: $1" ;;
 esac

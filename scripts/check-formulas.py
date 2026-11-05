@@ -26,7 +26,7 @@ def validate(path):
     for command, executable in formula['commands'].items():
         if not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.+-]*',command):
             raise ValueError(f'{path}: invalid command name')
-        if command in ['ocp','ocp-maker','ocp-bm'] and formula['name'] != 'ocp':
+        if command in ['ocp','ocp-maker','ocp-bm','ocp-sign','binary-sign-tool'] and formula['name'] != 'ocp':
             raise ValueError(f'{path}: reserved OCP command')
         resource=PurePosixPath(executable)
         if resource.is_absolute() or '..' in resource.parts:

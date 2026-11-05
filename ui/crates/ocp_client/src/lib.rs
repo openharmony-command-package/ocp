@@ -432,11 +432,11 @@ impl PackageClient {
                         String::from_utf8_lossy(&result.stderr).into_owned(),
                     ));
                 }
-                let debug_bin = self.state.join("ocp-debug");
-                selfsign::sign_file_atomic(&debug_bin, true).map_err(ClientError)?;
-                selfsign::check_selfsign(&fs::read(&debug_bin)?)
-                    .map_err(|err| ClientError(err.to_owned()))?;
-                Ok("C 编译完成并已写入 ELF .codesign 自签名：ocp/ocp-debug（FLAG_SELF_SIGN=0x10 校验通过）".into())
+                let mut sign_out = self.cli(&["sign", "--force", "ocp-debug"])?;
+                sign_out.push_str(&self.cli(&["sign", "--check", "ocp-debug"])?);
+                Ok(format!(
+                    "C 编译完成并已由 ocp-sign 写入 ELF .codesign 自签名：ocp/ocp-debug\n{sign_out}"
+                ))
             }
             Action::TapAdd { name, url } => {
                 Catalog::identifier(name)?;
