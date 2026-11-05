@@ -7,10 +7,11 @@
 ## Features
 
 - Install, upgrade, and uninstall tools from registered repositories.
-- Manage tools in an Arkit app with a shadcn-style interface.
+- Manage tools in a native ArkTS app with a clean desktop/tablet interface.
+- Automatic on-device ELF64 `.codesign` self-signing (`ocp-sign` / `binary-sign-tool`) for installed and locally compiled binaries.
 - See installed versions, package publishers, and upstream projects.
 - Add community repositories without changing OCP itself.
-- Use installed commands from a compatible terminal. Tool packages contain no UI and do not add desktop icons.
+- Use installed commands from a compatible terminal. Tool packages are plain `.tar.gz` / `.zip` Bottles unpacked into the OCP Cellar.
 
 ## Using OCP
 
