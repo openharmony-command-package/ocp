@@ -1,4 +1,5 @@
 //! Application adapter for the installed OCP CLI. Package policy stays in OCP.
+pub mod selfsign;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -56,7 +57,7 @@ struct Settings {
     repository: ServiceUrl,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Package {
     pub name: String,
     pub latest: String,
@@ -65,13 +66,13 @@ pub struct Package {
     pub commands: Vec<String>,
     pub provenance: Provenance,
 }
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 pub struct Publisher {
     pub name: String,
     #[serde(default)]
     pub url: ServiceUrl,
 }
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Provenance {
     pub publisher: Publisher,
     pub upstream: ServiceUrl,
@@ -95,12 +96,12 @@ impl Package {
             .unwrap_or_else(|| self.provenance.upstream.as_str().to_owned())
     }
 }
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq, Serialize)]
 pub struct Tap {
     pub name: String,
     pub url: ServiceUrl,
 }
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Serialize)]
 pub struct Snapshot {
     pub packages: Vec<Package>,
     pub taps: Vec<Tap>,
@@ -196,16 +197,44 @@ impl PackageClient {
     }
     fn command(&self, executable: &Path) -> Command {
         let mut command = Command::new(executable);
+        let path_env = format!(
+            "{}:/data/service/hnp/bin:/system/bin:/vendor/bin",
+            self.state.join("bin").display()
+        );
         command
             .current_dir(&self.state)
-            .env("PATH", "/data/service/hnp/bin:/system/bin:/vendor/bin")
+            .env("PATH", path_env)
             .env("TMPDIR", &self.state)
             .env("OCP_STATE_DIR", &self.state)
             .env_remove("OCP_REPOSITORY");
         command
     }
+    fn resolve_command(&self, name: &str) -> PathBuf {
+        let cellar_bin = self.state.join("bin").join(name);
+        if cellar_bin.exists() {
+            cellar_bin
+        } else {
+            Path::new("/data/service/hnp/bin").join(name)
+        }
+    }
     fn capture(&self, executable: &Path, args: &[&str]) -> Result<String, ClientError> {
-        let result = self.command(executable).args(args).output()?;
+        let result = match self.command(executable).args(args).output() {
+            Ok(result) => result,
+            Err(error) => {
+                if (error.kind() == io::ErrorKind::PermissionDenied
+                    || matches!(error.raw_os_error(), Some(1 | 13)))
+                    && executable.starts_with(&self.state)
+                    && fs::read(executable)
+                        .ok()
+                        .is_some_and(|bytes| selfsign::check_selfsign(&bytes).is_ok())
+                {
+                    return Err(ClientError(format!(
+                        "{error}\nELF .codesign 自签名校验已通过（FLAG_SELF_SIGN=0x10）；真机沙箱拦截独立二进制执行时，请在系统「设置 -> 隐私和安全 -> 高级」中开启「运行来自非应用市场的扩展程序」。"
+                    )));
+                }
+                return Err(error.into());
+            }
+        };
         let mut output = String::from_utf8_lossy(&result.stdout).into_owned();
         output.push_str(&String::from_utf8_lossy(&result.stderr));
         if result.status.success() {
@@ -331,11 +360,19 @@ impl PackageClient {
                 let mut output = self.capture(Path::new("/system/bin/uname"), &["-a"])?;
                 output.push_str(&self.cli(&["--help"])?);
                 output.push_str(&self.cli(&["tap", "list"])?);
-                output.push_str("安装后端：设备 BMS（使用宿主的 BM 授权）\n");
+                output.push_str("安装后端：Cellar 用户态直装 + ELF .codesign 自签名（免单包证书）\n");
+                output.push_str(&format!(
+                    "Cellar 路径：{}\n命令目录：{}\n",
+                    self.state.join("cellar").display(),
+                    self.state.join("bin").display()
+                ));
                 output.push_str(&self.cli(&["doctor"])?);
                 Ok(output)
             }
-            Action::TestZig => self.capture(Path::new("/data/service/hnp/bin/zig"), &["version"]),
+            Action::TestZig => {
+                let zig = self.resolve_command("zig");
+                self.capture(&zig, &["version"])
+            }
             Action::RunVersion { command } => {
                 if command.is_empty()
                     || matches!(command.as_str(), "." | "..")
@@ -345,33 +382,61 @@ impl PackageClient {
                 {
                     return Err(ClientError("无效的命令名称".into()));
                 }
-                self.capture(
-                    &Path::new("/data/service/hnp/bin").join(command),
-                    &["--version"],
-                )
+                let binary = self.resolve_command(command);
+                self.capture(&binary, &["--version"])
+                    .or_else(|_| self.capture(&binary, &["version"]))
             }
             Action::TestCompile => {
                 let source = self.state.join("ocp-debug.c");
                 fs::write(&source, b"#include <stdio.h>\nint main(void) { puts(\"OCP_UI_COMPILE_OK\"); return 0; }\n")?;
-                let result = self
-                    .command(Path::new("/data/service/hnp/bin/zig"))
-                    .args([
-                        "cc",
-                        "ocp-debug.c",
-                        "-target",
-                        "aarch64-linux-ohos",
-                        "-O2",
-                        "-o",
-                        "ocp-debug",
-                    ])
-                    .env("ZIG_GLOBAL_CACHE_DIR", self.state.join("zig-cache"))
-                    .output()?;
+                let zig = self.resolve_command("zig");
+                let compile = |zig_bin: &Path| {
+                    self.command(zig_bin)
+                        .args([
+                            "cc",
+                            "ocp-debug.c",
+                            "-target",
+                            "aarch64-linux-ohos",
+                            "-O2",
+                            "-o",
+                            "ocp-debug",
+                        ])
+                        .env("ZIG_GLOBAL_CACHE_DIR", self.state.join("zig-cache"))
+                        .output()
+                };
+                let result = match compile(&zig) {
+                    Ok(result) => result,
+                    Err(error)
+                        if (error.kind() == io::ErrorKind::PermissionDenied
+                            || matches!(error.raw_os_error(), Some(1 | 13)))
+                            && Path::new("/data/service/hnp/bin/zig").exists() =>
+                    {
+                        compile(Path::new("/data/service/hnp/bin/zig"))?
+                    }
+                    Err(error)
+                        if (error.kind() == io::ErrorKind::PermissionDenied
+                            || matches!(error.raw_os_error(), Some(1 | 13)))
+                            && zig.starts_with(&self.state)
+                            && fs::read(&zig)
+                                .ok()
+                                .is_some_and(|bytes| selfsign::check_selfsign(&bytes).is_ok()) =>
+                    {
+                        return Err(ClientError(format!(
+                            "{error}\nELF .codesign 自签名校验已通过（FLAG_SELF_SIGN=0x10）；真机沙箱拦截独立二进制执行时，请在系统「设置 -> 隐私和安全 -> 高级」中开启「运行来自非应用市场的扩展程序」。"
+                        )));
+                    }
+                    Err(error) => return Err(error.into()),
+                };
                 if !result.status.success() {
                     return Err(ClientError(
                         String::from_utf8_lossy(&result.stderr).into_owned(),
                     ));
                 }
-                Ok("C 编译通过：ocp/ocp-debug\n当前模拟器请在 HDC 调试目录运行产物。".into())
+                let debug_bin = self.state.join("ocp-debug");
+                selfsign::sign_file_atomic(&debug_bin, true).map_err(ClientError)?;
+                selfsign::check_selfsign(&fs::read(&debug_bin)?)
+                    .map_err(|err| ClientError(err.to_owned()))?;
+                Ok("C 编译完成并已写入 ELF .codesign 自签名：ocp/ocp-debug（FLAG_SELF_SIGN=0x10 校验通过）".into())
             }
             Action::TapAdd { name, url } => {
                 Catalog::identifier(name)?;
@@ -673,5 +738,61 @@ mod tests {
             serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
         assert_eq!(restored.repository, settings.repository);
         assert!(serde_json::from_str::<Settings>(r#"{"repository":"file:///tmp/x"}"#).is_err());
+    }
+
+    #[test]
+    fn selfsign_signs_and_verifies_minimal_elf64() {
+        let mut elf = vec![0u8; 512];
+        elf[0..4].copy_from_slice(b"\x7fELF");
+        elf[4] = 2; // ELF64
+        elf[5] = 1; // little-endian
+        elf[6] = 1; // EV_CURRENT
+        elf[0x10..0x12].copy_from_slice(&2u16.to_le_bytes()); // ET_EXEC
+        elf[0x12..0x14].copy_from_slice(&183u16.to_le_bytes()); // EM_AARCH64
+        let shstr = b"\0.shstrtab\0.text\0";
+        elf[0x40..0x40 + shstr.len()].copy_from_slice(shstr);
+        let e_shoff = 0x100u64;
+        elf[0x28..0x30].copy_from_slice(&e_shoff.to_le_bytes());
+        elf[0x3a..0x3c].copy_from_slice(&64u16.to_le_bytes()); // e_shentsize
+        elf[0x3c..0x3e].copy_from_slice(&2u16.to_le_bytes()); // e_shnum (NULL + .shstrtab)
+        elf[0x3e..0x40].copy_from_slice(&1u16.to_le_bytes()); // e_shstrndx
+        let sh1 = 0x100 + 64;
+        elf[sh1..sh1 + 4].copy_from_slice(&1u32.to_le_bytes()); // sh_name -> ".shstrtab"
+        elf[sh1 + 4..sh1 + 8].copy_from_slice(&3u32.to_le_bytes()); // SHT_STRTAB
+        elf[sh1 + 0x18..sh1 + 0x20].copy_from_slice(&0x40u64.to_le_bytes()); // sh_offset
+        elf[sh1 + 0x20..sh1 + 0x28].copy_from_slice(&(shstr.len() as u64).to_le_bytes()); // sh_size
+
+        assert!(selfsign::is_signable_elf(&elf));
+        assert!(!selfsign::has_codesign_section(&elf));
+        let signed = selfsign::sign_elf(&elf, false).unwrap();
+        assert!(selfsign::has_codesign_section(&signed));
+        assert!(selfsign::check_selfsign(&signed).is_ok());
+
+        let mut tampered = signed.clone();
+        tampered[0x50] ^= 0xff;
+        assert!(selfsign::check_selfsign(&tampered).is_err());
+    }
+
+    #[test]
+    fn resolve_command_prefers_cellar_bin_over_hnp() {
+        let fixture = ProvenanceFixture::new();
+        let client = PackageClient {
+            state: fixture.state.clone(),
+            cli: PathBuf::from("/data/service/hnp/bin/ocp"),
+            settings: Settings {
+                repository: "https://example.org/core/index.tar.gz"
+                    .to_owned()
+                    .try_into()
+                    .unwrap(),
+            },
+        };
+        assert_eq!(
+            client.resolve_command("zig"),
+            PathBuf::from("/data/service/hnp/bin/zig")
+        );
+        fs::create_dir_all(fixture.state.join("bin")).unwrap();
+        let cellar_zig = fixture.state.join("bin/zig");
+        fs::write(&cellar_zig, b"#!/system/bin/sh\n").unwrap();
+        assert_eq!(client.resolve_command("zig"), cellar_zig);
     }
 }

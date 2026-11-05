@@ -3,6 +3,7 @@
 #include <accesstoken/ability_access_control.h>
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include <limits.h>
 #include <cerrno>
@@ -216,6 +217,24 @@ bool installed(const std::string &hnp, const std::string &version, const std::st
 }
 
 int main(int argc, char **argv) {
+    if (argc >= 3 && std::strcmp(argv[1], "exec") == 0) {
+        pid_t pid = fork();
+        if (pid < 0) {
+            std::perror("ocp-bm fork");
+            return 127;
+        }
+        if (pid == 0) {
+            execvp(argv[2], argv + 2);
+            std::perror("ocp-bm exec");
+            _exit(127);
+        }
+        int status = 0;
+        if (waitpid(pid, &status, 0) < 0) {
+            std::perror("ocp-bm waitpid");
+            return 127;
+        }
+        return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+    }
     if (argc == 2 && std::strcmp(argv[1], "doctor") == 0) {
         Backend backend; std::puts("Device BMS ready: caller permission approved, native IPC available"); return 0;
     }

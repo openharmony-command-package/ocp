@@ -14,6 +14,8 @@ import sys
 import tarfile
 import zipfile
 
+from selfsign import check_selfsign, is_signable_elf_header, sign_directory
+
 ROOT = Path(__file__).resolve().parent.parent
 MACHINES = {"arm64-v8a": 183, "x86_64": 62, "armeabi-v7a": 40}
 
@@ -59,11 +61,14 @@ def validate_tool_hap(path, entry, tap):
             for link in links:
                 source = relative_path(link['source'])
                 with native.open(hnp_name+'/'+str(source)) as stream:
-                    header = stream.read(20)
+                    header = stream.read(64)
                 if header.startswith(b'#!/system/bin/sh\n'):
                     continue
                 if len(header) < 20 or header[:4] != b'\x7fELF' or int.from_bytes(header[18:20],'little') != MACHINES[entry['abi']]:
                     raise ValueError('HNP command ABI mismatch')
+                if is_signable_elf_header(header):
+                    if not check_selfsign(native.read(hnp_name+'/'+str(source))):
+                        raise ValueError(f'HNP command lacks valid .codesign self-signature: {source}')
 
 
 def manifest():
@@ -195,7 +200,7 @@ def components():
 
 def configuration_digest():
     checksum = hashlib.sha256()
-    paths = [ROOT / "ocp.json"]
+    paths = [ROOT / "ocp.json", ROOT / "scripts/selfsign.py"]
     paths += [path for path in sorted((ROOT / "installer").rglob("*"))
               if path.is_file() and path.suffix in (".sh", ".json", ".py", ".patch", ".pem", ".cpp", ".h")]
     for path in paths:
@@ -266,12 +271,25 @@ def pack(abi, data=None, stage=None, output=None):
             check_command(stage / relative_path(link["source"]), abi,
                           component.get("command_types", {}).get(link["target"], "elf"))
             links.append(link)
+    signed_count = sign_directory(stage, force=True)
+    print(f"Self-signed {signed_count} ELF64 binaries (.codesign) in {stage.name}", flush=True)
     write_json(stage / "hnp.json", {"type": "hnp-config", "name": data["name"],
                                   "version": data["version"], "install": {"links": links}})
+    (stage / "links.tsv").write_text(
+        "".join(f"{link['target']}\t{link['source']}\n" for link in links)
+    )
     write_json(stage / "ocp-manifest.json", {"name": data["name"], "version": data["version"],
-        "abi": abi, "assembly_sha256": configuration_digest(), "components": inventory})
+        "abi": abi, "assembly_sha256": configuration_digest(), "selfsigned_elf_count": signed_count,
+        "components": inventory})
     output = ROOT / "dist" / abi if output is None else output
     output.mkdir(parents=True, exist_ok=True)
+    payload_archive = output / f"{data['name']}.tar.gz"
+    with tarfile.open(payload_archive, "w:gz") as tar:
+        for item in sorted(stage.iterdir()):
+            tar.add(item, arcname=item.name)
+    (output / f"{payload_archive.name}.sha256").write_text(
+        f"{digest(payload_archive)}  {payload_archive.name}\n"
+    )
     run([sdk_path() / "toolchains/hnpcli", "pack", "-i", stage, "-o", output])
     package = output / f"{data['name']}.hnp"
     with zipfile.ZipFile(package) as archive:
@@ -317,6 +335,8 @@ def bottle(formula, version, abi, tap, config, debug_udid=None, signed_hap=None)
     base = ROOT / "dist/bottles" if tap == "core" else ROOT / "dist/bottles" / tap
     output = base / abi / formula / version
     package = pack(abi, data, stage, output)
+    payload_tar = output / "payload.tar.gz"
+    shutil.copy2(output / f"{data['name']}.tar.gz", payload_tar)
     installer = wrap_hap(package, data, abi, work / "hap", output / f"{formula}.hap")
     if debug_udid:
         from sign_debug import DebugSigner
@@ -328,15 +348,17 @@ def bottle(formula, version, abi, tap, config, debug_udid=None, signed_hap=None)
         shutil.copy2(signed_hap, installer)
     receipt = {"name": formula, "tap": tap, "version": version, "abi": abi, "bundle": data["bundle_name"],
                "hnp_name": data["name"], "commands": list(component["commands"]),
-               "hap_sha256": digest(installer), "upstream": component.get("release", "")}
+               "hap_sha256": digest(installer), "payload_sha256": digest(payload_tar),
+               "upstream": component.get("release", "")}
     if component.get("publisher"):
         receipt['publisher'] = component['publisher']
-    receipt['signing'] = 'emulator-debug' if debug_udid else 'provided-signed-hap' if signed_hap else 'unsigned-development'
+    receipt['signing'] = 'emulator-debug' if debug_udid else 'provided-signed-hap' if signed_hap else 'ohos-selfsign'
     validate_tool_hap(installer, receipt, tap)
     write_json(output / "receipt.json", receipt)
     archive = output / f"{formula}-{version}-{abi}.zip"
     with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_STORED) as zipped:
         zipped.write(installer, arcname=f"bottle/{formula}.hap")
+        zipped.write(payload_tar, arcname="bottle/payload.tar.gz")
         zipped.write(output / "receipt.json", arcname="bottle/receipt.json")
     (output / f"{archive.name}.sha256").write_text(f"{digest(archive)}  {archive.name}\n")
     print(f"Built bottle {archive}", flush=True)
@@ -371,7 +393,7 @@ def publish(tap, base_url, output):
         destination = output / "bottles" / entry["abi"] / entry["name"] / entry["version"]
         destination.mkdir(parents=True, exist_ok=True)
         for artifact in path.parent.iterdir():
-            if artifact.suffix in (".zip", ".hap", ".json"):
+            if artifact.suffix in (".zip", ".hap", ".json") or artifact.name.endswith(".tar.gz"):
                 shutil.copy2(artifact, destination / artifact.name)
         entry = dict(entry, tap=tap, bottle_path=f"bottles/{entry['abi']}/{entry['name']}/{entry['version']}/{entry['name']}-{entry['version']}-{entry['abi']}.zip")
         entries.append(entry)

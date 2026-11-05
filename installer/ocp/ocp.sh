@@ -7,7 +7,7 @@ ocp_maker="$ocp_runtime/ocp-maker"
 ocp_bm="$ocp_runtime/ocp-bm"
 ocp_tab=$(printf '\t')
 export OCP_CA_BUNDLE="$ocp_runtime/cacert.pem"
-mkdir -p "$ocp_state/cache" "$ocp_state/installed" "$ocp_state/taps" "$ocp_state/catalogs/generations"
+mkdir -p "$ocp_state/cache" "$ocp_state/installed" "$ocp_state/taps" "$ocp_state/catalogs/generations" "$ocp_state/cellar" "$ocp_state/bin"
 
 ocp_fail() { echo "ocp: $*" >&2; exit 1; }
 ocp_name() { case "$1" in ''|.|..|*[!a-zA-Z0-9_.-]*) ocp_fail 'Invalid name or version' ;; esac; }
@@ -112,10 +112,101 @@ ocp_lookup() {
   done < "$ocp_index"
   [ "$ocp_found" = 1 ] || ocp_fail "Package/version unavailable: $ocp_package"
 }
-ocp_apply() {
-  [ -x "$ocp_bm" ] || ocp_fail 'Device BMS adapter is missing; reinstall the OCP bootstrap'
-  if [ "$1" = uninstall ]; then "$ocp_bm" uninstall "$ocp_bundle"
+ocp_cellar_has_any() {
+  for ocp_marker in "$ocp_state/cellar/$ocp_source/$ocp_tool"/*/.complete; do
+    [ -f "$ocp_marker" ] && return 0
+  done
+  return 1
+}
+ocp_cellar_status() {
+  ocp_keg="$ocp_state/cellar/$ocp_source/$ocp_tool/$ocp_ver"
+  [ -f "$ocp_keg/.complete" ] || return 3
+  ocp_oldifs=$IFS; IFS=,
+  for ocp_command in $ocp_commands; do
+    if [ ! -x "$ocp_state/bin/$ocp_command" ] || [ ! -f "$ocp_state/bin/.owner.$ocp_command" ]; then
+      IFS=$ocp_oldifs; return 3
+    fi
+    ocp_owner=$(cat "$ocp_state/bin/.owner.$ocp_command")
+    case "$ocp_owner" in
+      "$ocp_keg"/*) [ -x "$ocp_owner" ] || { IFS=$ocp_oldifs; return 3; } ;;
+      *) IFS=$ocp_oldifs; return 3 ;;
+    esac
+  done
+  IFS=$ocp_oldifs
+  return 0
+}
+ocp_bind_command() {
+  ocp_cmd_name=$1
+  ocp_cmd_src=$2
+  [ -x "$ocp_cmd_src" ] || chmod 0755 "$ocp_cmd_src"
+  rm -f "$ocp_state/bin/$ocp_cmd_name" "$ocp_state/bin/.owner.$ocp_cmd_name"
+  if ln -s "$ocp_cmd_src" "$ocp_state/bin/$ocp_cmd_name" 2>/dev/null; then
+    :
+  elif ln "$ocp_cmd_src" "$ocp_state/bin/$ocp_cmd_name" 2>/dev/null; then
+    :
   else
+    cp "$ocp_cmd_src" "$ocp_state/bin/$ocp_cmd_name.new"
+    chmod 0755 "$ocp_state/bin/$ocp_cmd_name.new"
+    mv "$ocp_state/bin/$ocp_cmd_name.new" "$ocp_state/bin/$ocp_cmd_name"
+  fi
+  printf '%s\n' "$ocp_cmd_src" > "$ocp_state/bin/.owner.$ocp_cmd_name"
+}
+ocp_unlink_cellar() {
+  ocp_tool_root="$ocp_state/cellar/$ocp_source/$ocp_tool"
+  [ -d "$ocp_tool_root" ] || return 0
+  for ocp_owner_file in "$ocp_state"/bin/.owner.*; do
+    [ -f "$ocp_owner_file" ] || continue
+    ocp_owner=$(cat "$ocp_owner_file")
+    case "$ocp_owner" in
+      "$ocp_tool_root"/*)
+        ocp_cmd_name=${ocp_owner_file##*/.owner.}
+        rm -f "$ocp_state/bin/$ocp_cmd_name" "$ocp_owner_file"
+        ;;
+    esac
+  done
+  rm -rf "$ocp_tool_root"
+}
+ocp_install_cellar() {
+  [ -f "$ocp_payload/payload.tar.gz" ] || ocp_fail 'Bottle has no payload.tar.gz for Cellar unpack'
+  ocp_unlink_cellar
+  ocp_keg="$ocp_state/cellar/$ocp_source/$ocp_tool/$ocp_ver"
+  mkdir -p "$ocp_keg" "$ocp_state/bin"
+  tar -zxf "$ocp_payload/payload.tar.gz" -C "$ocp_keg"
+  if [ -f "$ocp_keg/links.tsv" ]; then
+    while IFS="$ocp_tab" read -r ocp_link_target ocp_link_source; do
+      [ -n "$ocp_link_target" ] || continue
+      ocp_name "$ocp_link_target"
+      ocp_bind_command "$ocp_link_target" "$ocp_keg/$ocp_link_source"
+    done < "$ocp_keg/links.tsv"
+  else
+    ocp_oldifs=$IFS; IFS=,
+    for ocp_command in $ocp_commands; do
+      if [ -f "$ocp_keg/tools/$ocp_tool/$ocp_ver/bin/$ocp_command" ]; then
+        ocp_cmd_src="$ocp_keg/tools/$ocp_tool/$ocp_ver/bin/$ocp_command"
+      elif [ -f "$ocp_keg/tools/$ocp_tool/$ocp_ver/$ocp_command" ]; then
+        ocp_cmd_src="$ocp_keg/tools/$ocp_tool/$ocp_ver/$ocp_command"
+      else
+        IFS=$ocp_oldifs
+        ocp_fail "Missing command binary in Cellar payload: $ocp_command"
+      fi
+      ocp_bind_command "$ocp_command" "$ocp_cmd_src"
+    done
+    IFS=$ocp_oldifs
+  fi
+  : > "$ocp_keg/.complete"
+}
+ocp_apply() {
+  if [ "$1" = uninstall ]; then
+    if [ -d "$ocp_state/cellar/$ocp_source/$ocp_tool" ]; then
+      ocp_unlink_cellar
+    else
+      [ -x "$ocp_bm" ] || ocp_fail 'Device BMS adapter is missing; reinstall the OCP bootstrap'
+      "$ocp_bm" uninstall "$ocp_bundle"
+    fi
+  elif [ "${OCP_INSTALL_BACKEND:-cellar}" != bms ] && [ -f "$ocp_payload/payload.tar.gz" ]; then
+    ocp_install_cellar
+  else
+    [ -x "$ocp_bm" ] || ocp_fail 'Device BMS adapter is missing; reinstall the OCP bootstrap'
     if [ "$ocp_source" = core ]; then ocp_hnp="ocp_$ocp_tool"
     else ocp_hnp="ocp_${ocp_source}_$ocp_tool"; fi
     "$ocp_bm" install "$ocp_payload/$ocp_tool.hap" "$ocp_bundle" "$ocp_ver" "$ocp_machine" "$ocp_hnp" "$ocp_commands"
@@ -141,7 +232,11 @@ ocp_sync() {
     [ "$ocp_abi" = "$ocp_local_abi" ] || continue
     ocp_identity "$ocp_package"
     if [ "$ocp_source" = core ]; then ocp_hnp="ocp_$ocp_tool"; else ocp_hnp="ocp_${ocp_source}_$ocp_tool"; fi
-    if "$ocp_bm" status "$ocp_hnp" "$ocp_ver" "$ocp_commands"; then
+    if ocp_cellar_status; then
+      printf '%s\t%s\t%s\t%s\t%s\n' "$ocp_package" "$ocp_ver" "$ocp_bundle" "$ocp_sha" "$ocp_commands" >> "$ocp_snapshot_file"
+    elif ocp_cellar_has_any; then
+      :
+    elif "$ocp_bm" status "$ocp_hnp" "$ocp_ver" "$ocp_commands"; then
       printf '%s\t%s\t%s\t%s\t%s\n' "$ocp_package" "$ocp_ver" "$ocp_bundle" "$ocp_sha" "$ocp_commands" >> "$ocp_snapshot_file"
     else
       ocp_status=$?; [ "$ocp_status" = 3 ] || ocp_fail 'Cannot read installed HNP command state'
@@ -184,7 +279,8 @@ case "${1:-help}" in
     # Sync uses shared shell variables; restore the selected catalog entry.
     ocp_package=$2; ocp_lookup; ocp_conflicts
     ocp_cached_payload="$ocp_state/cache/bottles/$ocp_sha"
-    if [ -f "$ocp_cached_payload/$ocp_tool.hap" ]; then ocp_payload=$ocp_cached_payload
+    if [ -f "$ocp_cached_payload/$ocp_tool.hap" ] && { [ "${OCP_INSTALL_BACKEND:-cellar}" = bms ] || [ -f "$ocp_cached_payload/payload.tar.gz" ]; }; then
+      ocp_payload=$ocp_cached_payload
     else
       [ "${OCP_OFFLINE:-0}" != 1 ] || ocp_fail 'Bottle is not available in the verified local cache'
       ocp_payload=$(ocp_fetch "$ocp_url_value")
@@ -196,6 +292,14 @@ case "${1:-help}" in
       mkdir -p "$ocp_cached_payload"
       cp "$ocp_payload/$ocp_tool.hap" "$ocp_cached_payload/$ocp_tool.hap.new"
       mv "$ocp_cached_payload/$ocp_tool.hap.new" "$ocp_cached_payload/$ocp_tool.hap"
+      if [ -f "$ocp_payload/payload.tar.gz" ]; then
+        cp "$ocp_payload/payload.tar.gz" "$ocp_cached_payload/payload.tar.gz.new"
+        mv "$ocp_cached_payload/payload.tar.gz.new" "$ocp_cached_payload/payload.tar.gz"
+      fi
+      if [ -f "$ocp_payload/receipt.json" ]; then
+        cp "$ocp_payload/receipt.json" "$ocp_cached_payload/receipt.json.new"
+        mv "$ocp_cached_payload/receipt.json.new" "$ocp_cached_payload/receipt.json"
+      fi
       ocp_payload=$ocp_cached_payload
     fi
     ocp_apply install
