@@ -210,6 +210,13 @@ impl PackageClient {
         command
     }
     fn resolve_command(&self, name: &str) -> PathBuf {
+        let owner_file = self.state.join("bin").join(format!(".owner.{name}"));
+        if let Ok(owner) = fs::read_to_string(&owner_file) {
+            let owner_path = PathBuf::from(owner.trim());
+            if owner_path.exists() {
+                return owner_path;
+            }
+        }
         let cellar_bin = self.state.join("bin").join(name);
         if cellar_bin.exists() {
             cellar_bin

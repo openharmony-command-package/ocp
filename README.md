@@ -17,9 +17,10 @@
 
 Open the OCP app, add a repository in **Repositories**, then manage packages in **Tools** or **Installed**. The OCP desktop icon opens the management app.
 
-For terminal use, register an index URL provided by a repository maintainer, then run:
+For terminal use, initialize the OCP shell environment (`PATH` and `OCP_STATE_DIR`), register an index URL provided by a repository maintainer, then run:
 
 ```sh
+eval "$(/data/service/hnp/bin/ocp shellenv)"
 ocp tap add core <repository-index-url>
 ocp update
 ocp install core/zig

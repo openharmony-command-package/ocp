@@ -2,7 +2,19 @@
 set -eu
 
 ocp_runtime=$(dirname "$(readlink -f "$0")")
-ocp_state=${OCP_STATE_DIR:-${TMPDIR:-/data/storage/el2/base/cache}/ocp}
+if [ -n "${OCP_STATE_DIR:-}" ]; then
+  ocp_state=$OCP_STATE_DIR
+elif [ -d /data/storage/el2/base/haps/entry/files ]; then
+  ocp_state=/data/storage/el2/base/haps/entry/files/ocp
+elif [ -d /data/storage/el2/base/files ]; then
+  ocp_state=/data/storage/el2/base/files/ocp
+elif [ -n "${TMPDIR:-}" ]; then
+  ocp_state="$TMPDIR/ocp"
+elif [ -d /data/storage/el2/base/cache ]; then
+  ocp_state=/data/storage/el2/base/cache/ocp
+else
+  ocp_state=/data/local/tmp/ocp
+fi
 ocp_maker="$ocp_runtime/ocp-maker"
 ocp_bm="$ocp_runtime/ocp-bm"
 ocp_sign="$ocp_runtime/ocp-sign"
@@ -143,10 +155,11 @@ ocp_bind_command() {
   rm -f "$ocp_state/bin/$ocp_cmd_name" "$ocp_state/bin/.owner.$ocp_cmd_name"
   if ln -s "$ocp_cmd_src" "$ocp_state/bin/$ocp_cmd_name" 2>/dev/null; then
     :
-  elif ln "$ocp_cmd_src" "$ocp_state/bin/$ocp_cmd_name" 2>/dev/null; then
-    :
   else
-    cp "$ocp_cmd_src" "$ocp_state/bin/$ocp_cmd_name.new"
+    cat > "$ocp_state/bin/$ocp_cmd_name.new" <<EOF
+#!/system/bin/sh
+exec "$ocp_cmd_src" "\$@"
+EOF
     chmod 0755 "$ocp_state/bin/$ocp_cmd_name.new"
     mv "$ocp_state/bin/$ocp_cmd_name.new" "$ocp_state/bin/$ocp_cmd_name"
   fi
@@ -281,6 +294,13 @@ case "${1:-help}" in
     shift
     [ $# -ge 1 ] || ocp_fail 'Usage: ocp sign PATH [OUTPUT] [--force] [--check] [--strip]'
     "$ocp_sign" "$@" ;;
+  shellenv|env)
+    printf 'export OCP_STATE_DIR="%s"\n' "$ocp_state"
+    printf 'export PATH="%s/bin:/data/service/hnp/bin:${PATH:-/system/bin:/vendor/bin}"\n' "$ocp_state" ;;
+  prefix|--prefix)
+    printf '%s\n' "$ocp_state" ;;
+  bin|--bin)
+    printf '%s/bin\n' "$ocp_state" ;;
   sync) ocp_sync ;;
   install|upgrade)
     [ $# -ge 2 ] || ocp_fail 'Usage: ocp install TAP/TOOL [--version VERSION]'
@@ -358,6 +378,6 @@ case "${1:-help}" in
       IFS="$ocp_tab" read -r ocp_ver ocp_bundle ocp_sha ocp_commands ocp_package < "$ocp_receipt"
       printf '%s\t%s\n' "$ocp_package" "$ocp_ver"
     done ;;
-  help|--help|-h) echo 'Usage: ocp tap add NAME URL | tap remove NAME | tap list | update | sync | doctor | sign PATH [OUTPUT] [--force] [--check] [--strip] | install TAP/TOOL [--version VERSION] | upgrade TAP/TOOL | uninstall TAP/TOOL | list' ;;
+  help|--help|-h) echo 'Usage: ocp shellenv | prefix | bin | tap add NAME URL | tap remove NAME | tap list | update | sync | doctor | sign PATH [OUTPUT] [--force] [--check] [--strip] | install TAP/TOOL [--version VERSION] | upgrade TAP/TOOL | uninstall TAP/TOOL | list' ;;
   *) ocp_fail "Unknown command: $1" ;;
 esac

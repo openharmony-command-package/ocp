@@ -17,9 +17,10 @@
 
 打开 OCP，在“仓库”中添加来源，再从“工具”或“已安装”页面管理软件包。桌面 OCP 图标打开管理界面。
 
-使用 CLI 时，先注册仓库维护者提供的索引地址，再执行：
+使用 CLI 时，先通过 `ocp shellenv` 将 OCP 与已安装软件包的路径加入 `PATH`，再注册仓库维护者提供的索引地址并执行：
 
 ```sh
+eval "$(/data/service/hnp/bin/ocp shellenv)"
 ocp tap add core <仓库索引地址>
 ocp update
 ocp install core/zig
