@@ -432,10 +432,16 @@ impl PackageClient {
                         String::from_utf8_lossy(&result.stderr).into_owned(),
                     ));
                 }
-                let mut sign_out = self.cli(&["sign", "--force", "ocp-debug"])?;
-                sign_out.push_str(&self.cli(&["sign", "--check", "ocp-debug"])?);
+                let sign_out = match self.cli(&["sign", "--check", "ocp-debug"]) {
+                    Ok(check) => check,
+                    Err(_) => {
+                        let mut out = self.cli(&["sign", "--force", "ocp-debug"])?;
+                        out.push_str(&self.cli(&["sign", "--check", "ocp-debug"])?);
+                        out
+                    }
+                };
                 Ok(format!(
-                    "C 编译完成并已由 ocp-sign 写入 ELF .codesign 自签名：ocp/ocp-debug\n{sign_out}"
+                    "C 编译完成并通过 binary-sign-tool (ocp-sign) 完成 ELF .codesign 自签名：ocp/ocp-debug\n{sign_out}"
                 ))
             }
             Action::TapAdd { name, url } => {
