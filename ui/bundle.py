@@ -93,11 +93,16 @@ def build(args):
             if (work / resource).exists():
                 arguments += [flag, work / resource]
         run(arguments)
+        from sign_debug import DebugSigner, DevEcoSigner
         if args.debug_udid:
-            from sign_debug import DebugSigner
             DebugSigner(args.debug_udid).sign(unsigned, output, bm=not args.no_permissions)
+            signing_mode = "emulator-debug"
+        elif DevEcoSigner.available():
+            DevEcoSigner().sign(unsigned, output)
+            signing_mode = "deveco-signing-config"
         else:
             shutil.copy2(unsigned, output)
+            signing_mode = "unsigned-development"
         with zipfile.ZipFile(output) as archive:
             actual = json.loads(archive.read("module.json"))
             if archive.testzip() is not None or actual["module"]["hnpPackages"] != declarations:
@@ -112,7 +117,7 @@ def build(args):
                   "target_api_version": config["app"]["targetAPIVersion"],
                   "abi": args.abi, "manager_source_sha256": digest(source),
                   "hap_sha256": digest(output), "bytes": output.stat().st_size,
-                  "signing": "emulator-debug" if args.debug_udid else "unsigned-development",
+                  "signing": signing_mode,
                   "requested_permissions": [permission["name"] for permission in
                                             actual["module"].get("requestPermissions", [])],
                   "hnp_sha256": hashes, "commands": sorted(commands),

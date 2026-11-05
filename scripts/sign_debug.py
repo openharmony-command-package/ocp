@@ -4,12 +4,125 @@ import argparse
 import json
 import re
 import shutil
+import subprocess
 import time
 import uuid
 import zipfile
 from pathlib import Path
 
 from ocp import ROOT, digest, java_tool, run, sdk_path, write_json
+
+_DECIPHER_JS = r"""
+const crypto = require("crypto"), fs = require("fs"), path = require("path");
+const COMPONENT = new Int8Array([49,243,9,115,214,175,91,184,211,190,177,88,101,131,192,119]);
+function readDirBytes(d) {
+  const f = fs.readdirSync(d).filter(x => x !== ".DS_Store")[0];
+  return new Int8Array(fs.readFileSync(path.join(d, f)));
+}
+function xor(a, b) {
+  const out = new Int8Array(a.byteLength);
+  for (let i = 0; i < a.byteLength; i++) out[i] = a[i] ^ b[i];
+  return out;
+}
+function aesGcmDecrypt(key, data) {
+  const cLen = ((255 & data[0]) << 24) | ((255 & data[1]) << 16) | ((255 & data[2]) << 8) | (255 & data[3]);
+  const ivLen = data.length - 4 - cLen;
+  const iv = data.slice(4, 4 + ivLen);
+  const decipher = crypto.createDecipheriv("aes-128-gcm", key, iv);
+  decipher.setAuthTag(data.slice(data.length - 16));
+  return Buffer.concat([decipher.update(data.subarray(4 + ivLen, data.length - 16)), decipher.final()]);
+}
+function decryptPwd(materialDir, hexPwd) {
+  const mat = path.join(materialDir, "material");
+  const fdDir = path.join(mat, "fd");
+  const fds = fs.readdirSync(fdDir).filter(x => x !== ".DS_Store").map(x => readDirBytes(path.join(fdDir, x)));
+  fds.push(COMPONENT);
+  let xored = xor(fds[0], fds[1]);
+  for (let i = 2; i < fds.length; i++) xored = xor(xored, fds[i]);
+  const salt = readDirBytes(path.join(mat, "ac"));
+  const rootKey = new Int8Array(crypto.pbkdf2Sync(Buffer.from(xored).toString(), salt, 10000, 16, "sha256"));
+  const workMat = readDirBytes(path.join(mat, "ce"));
+  const key = new Int8Array(aesGcmDecrypt(rootKey, workMat));
+  return aesGcmDecrypt(key, new Int8Array(Buffer.from(hexPwd, "hex"))).toString("utf-8");
+}
+const [materialDir, keyHex, storeHex] = process.argv.slice(1);
+process.stdout.write(JSON.stringify({
+  keyPwd: decryptPwd(materialDir, keyHex),
+  storePwd: decryptPwd(materialDir, storeHex),
+}));
+"""
+
+
+class DevEcoSigner:
+    @staticmethod
+    def _resolve_profile(build_profile: Path | None = None) -> Path:
+        if build_profile is not None:
+            return build_profile.expanduser().resolve()
+        for candidate in (ROOT / 'signing.local.json', ROOT / 'ui/app/build-profile.json5'):
+            if candidate.is_file():
+                try:
+                    configs = json.loads(candidate.read_text()).get('app', {}).get('signingConfigs', [])
+                    if configs and configs[0].get('material'):
+                        return candidate.resolve()
+                except Exception:
+                    continue
+        return (ROOT / 'ui/app/build-profile.json5').resolve()
+
+    def __init__(self, build_profile: Path | None = None):
+        self.sdk = sdk_path()
+        self.build_profile = self._resolve_profile(build_profile)
+        data = json.loads(self.build_profile.read_text())
+        configs = data.get('app', {}).get('signingConfigs', [])
+        if not configs or 'material' not in configs[0]:
+            raise ValueError(f'No signingConfigs material found in {self.build_profile}')
+        self.material = configs[0]['material']
+        store_file = Path(self.material['storeFile']).expanduser().resolve()
+        material_dir = store_file.parent
+        node = self.sdk.parents[2] / 'tools/node/bin/node'
+        if not node.is_file():
+            node = Path(shutil.which('node') or 'node')
+        if (material_dir / 'material').is_dir() and re.fullmatch(r'[0-9A-Fa-f]{32,}', self.material['keyPassword']):
+            decrypted = json.loads(subprocess.check_output(
+                [str(node), '-e', _DECIPHER_JS, str(material_dir), self.material['keyPassword'], self.material['storePassword']],
+                text=True,
+            ))
+            self.key_pwd = decrypted['keyPwd']
+            self.store_pwd = decrypted['storePwd']
+        else:
+            self.key_pwd = self.material['keyPassword']
+            self.store_pwd = self.material['storePassword']
+
+    @staticmethod
+    def available(build_profile: Path | None = None) -> bool:
+        path = DevEcoSigner._resolve_profile(build_profile)
+        if not path.is_file():
+            return False
+        try:
+            configs = json.loads(path.read_text()).get('app', {}).get('signingConfigs', [])
+            return bool(configs and configs[0].get('material'))
+        except Exception:
+            return False
+
+    def sign(self, source: Path, output: Path) -> Path:
+        source = source.expanduser().resolve()
+        output = output.expanduser().resolve()
+        output.parent.mkdir(parents=True, exist_ok=True)
+        run(java_tool(self.sdk, 'hap-sign-tool.jar') + [
+            'sign-app', '-mode', 'localSign',
+            '-keyAlias', self.material['keyAlias'],
+            '-keyPwd', self.key_pwd,
+            '-appCertFile', Path(self.material['certpath']).expanduser().resolve(),
+            '-profileFile', Path(self.material['profile']).expanduser().resolve(),
+            '-inFile', source,
+            '-inForm', 'zip',
+            '-signAlg', self.material.get('signAlg', 'SHA256withECDSA'),
+            '-keystoreFile', Path(self.material['storeFile']).expanduser().resolve(),
+            '-keystorePwd', self.store_pwd,
+            '-outFile', output,
+            '-compatibleVersion', '24',
+        ])
+        (output.parent / (output.name + '.sha256')).write_text(f'{digest(output)}  {output.name}\n')
+        return output
 
 class DebugSigner:
     def __init__(self, udid):

@@ -14,7 +14,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from ocp import digest, run
 
 HOST_SHA = "6b2ec8c3d11e65cdc037f658ab5f5690a3f84741aeb629a4e5ec49f29b8d544d"
-CA_SHA = "a41b5d356aea97a529fe27e0f7316d2f9d946d75927476cf9cf1b90637d00505"
+CA_SHA = "796f1389bfea13c0ed78f663b765baaff54a508e5483786bd6ece73c5e3e3cbe"
 
 
 def main():

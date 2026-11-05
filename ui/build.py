@@ -16,43 +16,43 @@ from ocp import digest, ensure_hnp, hdc, java_tool, manifest, run, sdk_path, wri
 
 def prepare(args):
     workspace = ROOT / 'build/ui/workspace'
+    if (workspace / 'crates').exists():
+        shutil.rmtree(workspace / 'crates')
     workspace.mkdir(parents=True, exist_ok=True)
     shutil.copytree(ROOT / 'ui/crates', workspace / 'crates', dirs_exist_ok=True)
     if (ROOT / 'ui/assets').is_dir():
         shutil.copytree(ROOT / 'ui/assets', workspace / 'assets', dirs_exist_ok=True)
     cargo = (ROOT / 'ui/Cargo.toml').read_text()
-    arkit = args.arkit or os.environ.get('OCP_ARKIT')
-    if not arkit:
-        candidate = ROOT.parents[1] / 'ohos-rs/arkit'
-        if candidate.is_dir():
-            arkit = candidate
-    if arkit:
-        arkit = Path(arkit).expanduser().resolve()
-        # Only this generated workspace gets the local dependency override.
-        dependency = 'arkit = { path = ' + json.dumps(str(arkit / 'crates/arkit')) + ' }'
-        cargo = '\n'.join(dependency if line.startswith('arkit = ') else line for line in cargo.splitlines()) + '\n'
     (workspace / 'Cargo.toml').write_text(cargo)
+    if (workspace / 'Cargo.lock').exists():
+        (workspace / 'Cargo.lock').unlink()
     return workspace
 
 
 def build(args):
     if args.abi != 'arm64-v8a':
-        raise ValueError('The Arkit manager currently targets the validated ARM64 simulator')
+        raise ValueError('The OCP manager currently targets ARM64')
     sdk = sdk_path()
     workspace = prepare(args)
     env = os.environ.copy()
     env['OHOS_NDK_HOME'] = str(sdk)
+    cargo_home = ROOT / '.cache/cargo-home'
+    cargo_home.mkdir(parents=True, exist_ok=True)
+    user_cargo = Path.home() / '.cargo'
+    for sub in ('registry', 'git', 'bin', 'config.toml'):
+        src = user_cargo / sub
+        dst = cargo_home / sub
+        if src.exists() and not dst.exists():
+            dst.symlink_to(src)
+    env['CARGO_HOME'] = str(cargo_home)
+    env['CARGO_NET_OFFLINE'] = 'true'
     run(['ohrs', 'build', '--arch', 'aarch', '--release', '--target-dir', ROOT / '.cache/cargo-ui', '--package', 'ocp_ui'], cwd=workspace, env=env)
-    metadata = json.loads(subprocess.check_output(['cargo', 'metadata', '--format-version', '1'], cwd=workspace))
-    ability = next(Path(package['manifest_path']).parents[2] for package in metadata['packages'] if package['name'] == 'openharmony-ability')
-    native_ability = ROOT / 'build/ui/native_ability'
-    shutil.copytree(ability / 'native_ability', native_ability, dirs_exist_ok=True,
-                    ignore=shutil.ignore_patterns('build', 'oh_modules', 'node_modules', '.hvigor', '.idea'))
     app = ROOT / 'build/ui/app'
     for directory in (app/'AppScope', app/'entry/src/main'):
         if directory.exists():
             shutil.rmtree(directory)
-    shutil.copytree(ROOT / 'ui/app', app, dirs_exist_ok=True)
+    shutil.copytree(ROOT / 'ui/app', app, dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns('build', 'oh_modules', 'node_modules', '.hvigor', '.idea'))
     data = manifest()
     write_json(app / 'AppScope/app.json5', {'app': {'bundleName': data['bundle_name'], 'vendor':'ocp',
                'versionCode':data['version_code'], 'versionName':data['version'], 'icon':'$media:ocp', 'label':'$string:app_name'}})
@@ -105,9 +105,8 @@ def build(args):
         assert home[0]['launchType'] == 'singleton'
     (output.parent / (output.name + '.sha256')).write_text(f'{digest(output)}  {output.name}\n')
     write_json(output.parent / 'ui-build.json', {'version':data['version'], 'bundle':data['bundle_name'],
-               'abi':args.abi, 'hap_sha256':digest(output), 'hnp_sha256':digest(package), 'framework':'Arkit',
-               'arkit_manifest':next(p['manifest_path'] for p in metadata['packages'] if p['name']=='arkit')})
-    print(f'Built Arkit manager: {output}', flush=True)
+               'abi':args.abi, 'hap_sha256':digest(output), 'hnp_sha256':digest(package), 'framework':'ArkTS'})
+    print(f'Built OCP manager: {output}', flush=True)
     if args.debug_udid:
         from sign_debug import DebugSigner
         signed = DebugSigner(args.debug_udid).sign(output, output.with_name('ocp-manager-debug.hap'), bm=True)
@@ -116,6 +115,16 @@ def build(args):
         metadata.update(debug_hap_sha256=digest(signed), signing='sdk-emulator-debug',
                         host_acl=['ohos.permission.ALLOW_USE_BM','ohos.permission.ALLOW_EXTERNAL_NATIVE_CODE'])
         write_json(metadata_file, metadata)
+        return signed
+    from sign_debug import DevEcoSigner
+    if DevEcoSigner.available():
+        signed = DevEcoSigner().sign(output, output.with_name('ocp-manager-signed.hap'))
+        metadata_file = output.parent/'ui-build.json'
+        metadata = json.loads(metadata_file.read_text())
+        metadata.update(signed_hap_sha256=digest(signed), signing='deveco-signing-config',
+                        host_acl=['ohos.permission.ALLOW_USE_BM','ohos.permission.ALLOW_EXTERNAL_NATIVE_CODE'])
+        write_json(metadata_file, metadata)
+        print(f'Signed Arkit manager: {signed}', flush=True)
         return signed
     return output
 

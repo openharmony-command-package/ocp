@@ -10,9 +10,9 @@ publish.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-arkit = { workspace = true, features = ["shadcn"] }
 ocp_client.workspace = true
-tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 napi-ohos.workspace = true
 napi-derive-ohos.workspace = true
 
