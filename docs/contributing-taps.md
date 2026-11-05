@@ -28,19 +28,16 @@ README 必须声明 tap 名称、索引地址、支持的 ABI、维护者、工�
 1. 贡献者 fork 仓库，为新工具或版本修改配方，固定上游 URL 与 SHA-256，并提交 PR。
 2. PR 的 CI 校验名称、版本、ABI、命令清单与校验字段；构建与发布权限不得提供给外部 PR。
 3. 维护者审核实际修改的 commit。构建使用该 commit；PR 更新后必须重新审核。
-4. 在具有 DevEco SDK 的可信环境生成 HNP 和无 UI HAP，使用获批准的开发签名材料签名，随后生成带最终 HAP hash 的 Bottle，在 DevEco 模拟器验证设备安装与命令。当前 BM 普通应用路径只接受 debug profile，适配设备集合必须明确。
+4. 在可信构建环境运行 `ocp.py bottle` 生成 `.tar.gz` 与 `.zip` Bottle（内含 `payload.tar.gz` 与 `receipt.json`）。安装时由设备上的 `ocp` 解压至 Cellar 并调用内置 `ocp-sign` 完成 ELF64 `.codesign` 自签名，无需为每个工具单独打包 `.hap` 或在宿主机签名。
 5. 维护者发布不可变的版本文件，再运行 `ocp.py publish` 生成索引。索引引用已经可下载的 Bottle，最后切换索引地址。
 
 格式定义位于 `schemas/formula.schema.json` 与 `schemas/registry.schema.json`。PR 可执行 `python3 scripts/check-formulas.py --root /path/to/tap`，只读取 JSON，不下载资源或执行组装脚本。`example/tap/.github/workflows/validate.yml` 是可复制的 PR 校验模板，需要维护者配置 OCP 工具仓库地址与审核过的 commit SHA。
-
-可信发布任务可以先用平台批准的签名工具签署 HAP，再向 `ocp.py bottle` 传入 `--signed-hap /path/to/tool-signed.hap`。构建器复核其 bundle、版本、HNP、命令和 ABI，随后计算最终 hash 和封装 Bottle；BMS 在安装时验证证书和 profile。`--signed-hap` 与模拟器专用的 `--debug-udid` 互斥。未指定签名参数仅生成组装产物；通过设备 BMS 安装前必须使用适配目标设备的有效签名。
 
 示例 `example/tap/installer/hello` 提供一个完整的第三方验证配方，可以按以下命令复现：
 
 ```sh
 python3 scripts/ocp.py bottle hello --tap community --version 0.1.0 \
-  --config example/tap/installer/hello/component.json --abi arm64-v8a \
-  --debug-udid "$OCP_EMULATOR_UDID"
+  --config example/tap/installer/hello/component.json --abi arm64-v8a
 python3 scripts/ocp.py publish --tap community \
   --base-url http://127.0.0.1:18090/taps/community \
   --output example/build/native-repository/taps/community

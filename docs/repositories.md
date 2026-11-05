@@ -1,8 +1,14 @@
 # OCP 仓库注册与发布协议
 
-OCP 将命令运行时、配方仓库和已发布工具包分开。任何第三方都可以维护自己的配方 Git 仓库，发布静态索引和 Bottle；设备通过注册仓库安装其预编译 HNP。CLI 与 Arkit 管理应用使用相同协议和安装收据。最终 HNP 保持无 UI。
+OCP 将命令运行时、配方仓库和已发布工具包分开。任何第三方都可以维护自己的配方 Git 仓库，发布静态索引和 `.tar.gz` / `.zip` Bottle；设备通过注册仓库将 Bottle 解包至 Cellar 目录并由设备端内置的 `ocp-sign` 完成 ELF64 `.codesign` 自签名。CLI 与原生 ArkTS 管理应用使用相同协议和安装收据。
 
-## 仓库身份
+## 环境变量与仓库身份
+
+安装完 OCP 后，可通过 `ocp shellenv` 将 `$OCP_STATE_DIR/bin`（已安装软件包命令目录）与 `/data/service/hnp/bin`（`ocp`、`ocp-sign`、`binary-sign-tool` 所在目录）加入 `PATH`：
+
+```sh
+eval "$(/data/service/hnp/bin/ocp shellenv)"
+```
 
 每个仓库拥有稳定的 tap 名称，例如 `core`、`community`。名称使用小写字母、数字和下划线，并以字母开头。工具身份为 `tap/tool`，例如 `core/zig`。短名称只在已注册仓库中唯一时解析；同名时必须使用完整身份。
 
@@ -34,7 +40,7 @@ python3 scripts/ocp.py publish --tap community \
   --output dist/repositories/community
 ```
 
-发布目录可以直接由静态网站或 Release 附件托管。索引包 `index.tar.gz` 只含 `catalog/registry.json`、`registry.tsv` 和 `index.tsv`；工具 Bottle 分别位于 `bottles/<abi>/<tool>/<version>/`。Bottle 是 ZIP，包含 `bottle/<tool>.hap` 与 `receipt.json`。
+发布目录可以直接由静态网站或 Release 附件托管。索引包 `index.tar.gz` 只含 `catalog/registry.json`、`registry.tsv` 和 `index.tsv`；工具 Bottle 分别位于 `bottles/<abi>/<tool>/<version>/`。Bottle 默认同时生成 `.tar.gz` 与 `.zip` 压缩包，内含 `payload.tar.gz` 与 `receipt.json`，无需宿主机打包 `.hap` 或签名。
 
 ## 协议 2
 
@@ -65,14 +71,16 @@ python3 scripts/ocp.py publish --tap community \
 
 ```text
 <OCP_STATE_DIR>/
-  settings.json                 Arkit 宿主的服务配置，权限 0600
+  settings.json                 宿主的服务配置，权限 0600
   taps/<tap>                    用户注册的索引 URL
   catalogs/current              活动 generation 的名称
   catalogs/generations/<id>/
     index.tsv                   已验证的合并索引
     sources.tsv                 tap、URL 与内容缓存 hash
-  installed/<tap>@<tool>         版本、bundle、HAP hash、命令和完整工具身份
-  cache/                        Maker 的内容寻址下载缓存
+  cellar/<tap>/<tool>/<ver>/    已解包并由 ocp-sign 自签名的软件包目录
+  bin/                          导出命令入口与 .owner.<cmd> 归属记录
+  installed/<tap>@<tool>        版本、bundle、payload hash、命令和完整工具身份
+  cache/                        Maker 的内容寻址下载缓存与已验证 Bottle 缓存
 ```
 
 只有 BMS 成功回调后才更新收据；只有卸载成功后才删除收据。CLI 在不同 PTY 宿主中的状态目录各自独立。默认的 `ocp sync` 根据活动索引核对系统 HNP 可执行链接和版本，供 UI 识别其他 PTY 已安装的工具。它不枚举未注册工具，收据 hash 来自匹配的不可变索引项。

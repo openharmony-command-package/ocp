@@ -1,6 +1,6 @@
-# 设备端安装后端与权限
+# 设备端安装后端、自签名与权限
 
-OCP 0.5.0 默认在设备调用 BMS。CLI 和 Arkit UI 使用同一条安装路径，工具 HNP 保持无 UI。电脑上的服务只需托管静态索引和 Bottle；安装、更新与卸载不经过 HDC 安装服务。
+OCP 0.5.0 默认采用 Cellar 直接解包 + 设备端内置 `ocp-sign`（`binary-sign-tool`）ELF64 `.codesign` 自签名方案，同时保留 `OCP_INSTALL_BACKEND=bms` 兼容模式。CLI 和原生 ArkTS UI 使用同一条安装路径。电脑或远端服务只需托管静态索引和 `.tar.gz` / `.zip` Bottle；安装、更新与卸载均在设备本地完成。
 
 ## 权限和适用范围
 

@@ -1,6 +1,6 @@
-# Arkit 管理应用的界面与交互
+# 原生 ArkTS 管理应用的界面与交互
 
-管理应用使用 Arkit 的真实 shadcn 组件与 Zinc 主题。布局和操作属于 UI，工具选择、下载校验、注册与安装状态属于共用的 OCP CLI。管理 HAP 内嵌同一份无 UI HNP，bundle 为 `com.richerfu.ocp`；CLI 安装包和管理 HAP 是同一 bundle 的两种交付形式。
+管理应用使用原生 ArkTS 组件与 Rust N-API 桥接（`libocp_ui.so` / `ocp_client`）构建。布局和交互属于 ArkTS UI，工具选择、下载校验、注册、Cellar 解包与设备端 `ocp-sign` 自签名属于共用的 OCP CLI。管理 HAP 内嵌同一份无 UI `ocp.hnp`（导出 `ocp`、`ocp-sign`、`binary-sign-tool`、`ocp-maker`、`ocp-bm`），bundle 为 `com.richerfu.ocp`。
 
 ## 信息结构
 
@@ -37,7 +37,7 @@
 
 关于页连续点击版本号七次进入 Debug。两次点击间隔超过两秒时重新计数，离开关于页后计数不保留。正常导航不提供 Debug 入口。
 
-Debug 提供环境诊断、Zig 版本查询和 C 编译测试，并显示真实命令输出。当前模拟器允许调用预装 HNP 命令；应用中新生成 ELF 的运行仍通过同一模拟器的 HDC 调试目录验证。
+Debug 提供环境诊断（含 `ocp-sign` 自检）、Zig 版本查询和 C 编译测试，并显示真实命令输出。设备端编译时，`zig cc` 通过 `/data/service/hnp/bin/binary-sign-tool`（即 `ocp-sign`）自动完成 ELF `.codesign` 自签名。
 
 设计依据：[shadcn 主题机制](https://ui.shadcn.com/docs/theming)、[Alert Dialog](https://ui.shadcn.com/docs/components/alert-dialog)。原生实现以当前 Arkit 组件的行为为准。
 
