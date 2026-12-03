@@ -24,6 +24,7 @@ mkdir -p "$ocp_state/cache" "$ocp_state/installed" "$ocp_state/taps" "$ocp_state
 
 ocp_fail() { echo "ocp: $*" >&2; exit 1; }
 ocp_name() { case "$1" in ''|.|..|*[!a-zA-Z0-9_.-]*) ocp_fail 'Invalid name or version' ;; esac; }
+ocp_command_name() { case "$1" in ''|.|..|*[!a-zA-Z0-9_.+-]*) ocp_fail 'Invalid command name' ;; esac; }
 ocp_tap_name() { case "$1" in ''|*[!a-z0-9_]*|[0-9_]*) ocp_fail 'Tap names use lowercase letters, digits and underscores, starting with a letter' ;; esac; }
 ocp_url() {
   case "$1" in *[![:graph:]]*) ocp_fail 'URL contains whitespace or control characters' ;; esac
@@ -196,7 +197,7 @@ ocp_install_cellar() {
   if [ -f "$ocp_keg/links.tsv" ]; then
     while IFS="$ocp_tab" read -r ocp_link_target ocp_link_source; do
       [ -n "$ocp_link_target" ] || continue
-      ocp_name "$ocp_link_target"
+      ocp_command_name "$ocp_link_target"
       ocp_bind_command "$ocp_link_target" "$ocp_keg/$ocp_link_source"
     done < "$ocp_keg/links.tsv"
   else
