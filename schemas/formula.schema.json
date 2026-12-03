@@ -1,15 +1,77 @@
 {
-  "$schema":"https://json-schema.org/draft/2020-12/schema",
-  "title":"OCP component formula","type":"object","required":["name","version","commands"],
-  "oneOf":[{"required":["assets"]},{"required":["source_dir"]}],
-  "properties":{
-    "name":{"type":"string","pattern":"^[A-Za-z0-9_-]+$"},
-    "version":{"type":"string","pattern":"^[0-9]+\\.[0-9]+\\.[0-9]+$"},
-    "bootstrap":{"type":"boolean"},"source_dir":{"type":"string"},
-    "publisher":{"type":"object","required":["name"],"properties":{"name":{"type":"string","minLength":1,"maxLength":128},"url":{"type":"string","pattern":"^https?://"}}},
-    "commands":{"type":"object","minProperties":1,"propertyNames":{"pattern":"^[A-Za-z0-9_][A-Za-z0-9_.+-]*$"},"additionalProperties":{"type":"string"}},
-    "assets":{"type":"object","propertyNames":{"enum":["arm64-v8a","x86_64","armeabi-v7a"]},"additionalProperties":{"type":"object","required":["url","sha256","root"],"properties":{
-      "url":{"type":"string","pattern":"^https?://"},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"root":{"type":"string"}
-    }}}
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "OCP component formula",
+  "type": "object",
+  "required": ["name", "version", "commands"],
+  "oneOf": [
+    {"required": ["source", "versions"]},
+    {"required": ["assets"]},
+    {"required": ["source_dir"]}
+  ],
+  "properties": {
+    "schema_version": {"type": "integer", "enum": [2, 3]},
+    "name": {"type": "string", "pattern": "^[A-Za-z0-9_-]+$"},
+    "version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"},
+    "bootstrap": {"type": "boolean"},
+    "release": {"type": "string", "pattern": "^https?://"},
+    "source_dir": {"type": "string"},
+    "publisher": {
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": {"type": "string", "minLength": 1, "maxLength": 128},
+        "url": {"type": "string", "pattern": "^https?://"}
+      }
+    },
+    "commands": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {"pattern": "^[A-Za-z0-9_][A-Za-z0-9_.+-]*$"},
+      "additionalProperties": {"type": "string"}
+    },
+    "command_types": {
+      "type": "object",
+      "propertyNames": {"pattern": "^[A-Za-z0-9_][A-Za-z0-9_.+-]*$"},
+      "additionalProperties": {"enum": ["elf", "script"]}
+    },
+    "source": {
+      "type": "object",
+      "required": ["url", "root"],
+      "additionalProperties": false,
+      "properties": {
+        "url": {"type": "string", "pattern": "^https?://"},
+        "root": {"type": "string", "minLength": 1},
+        "arch_map": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {"enum": ["arm64-v8a", "x86_64", "armeabi-v7a"]},
+          "additionalProperties": {"type": "string", "pattern": "^[A-Za-z0-9_.+-]+$"}
+        }
+      }
+    },
+    "versions": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {"pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"},
+      "additionalProperties": {
+        "type": "object",
+        "minProperties": 1,
+        "propertyNames": {"enum": ["arm64-v8a", "x86_64", "armeabi-v7a"]},
+        "additionalProperties": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+      }
+    },
+    "assets": {
+      "type": "object",
+      "propertyNames": {"enum": ["arm64-v8a", "x86_64", "armeabi-v7a"]},
+      "additionalProperties": {
+        "type": "object",
+        "required": ["url", "sha256", "root"],
+        "properties": {
+          "url": {"type": "string", "pattern": "^https?://"},
+          "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+          "root": {"type": "string"}
+        }
+      }
+    }
   }
 }

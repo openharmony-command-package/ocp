@@ -86,6 +86,16 @@ IDE 弱沙箱方案可以申请 `ohos.permission.CUSTOM_SANDBOX`，还需要有�
 
 完整二进制安全服务的移植、系统开关写入及 release 宿主执行仍未验证。当前已验证范围是具有弱沙箱权限的 debug IDE 在对应开发执行域中进行编译与执行；不能据此承诺正式宿主的签名执行行为。
 
+### 真机 JIT 与权限边界
+
+2026-12-03 在商用 MateBook Fold 真机（`3QC0124B25000500`、`HAD-W32`、`2in1`、`HarmonyOS 7.0.0.130`、`HongMeng Kernel 1.13.0`）上验证了以开发证书签名的 `com.richerfu.ocp`（执行域 `u:r:debug_hap:s0`，`module.json5` 未申请 `ohos.permission.kernel.ALLOW_WRITABLE_CODE_MEMORY`）：
+
+- **JITFORT 能力与子进程继承**：在 `u:r:debug_hap:s0` 下，常规匿名 W^X 与 RWX 仍返回 `EINVAL`（`errno=22`），但以 `PRCTL_SET_JITFORT`（`0x6a6974`，`prctl(0x6a6974, 0, 0)` / `prctl(0x6a6974, 0, 1)`）包裹可执行内存转换后均成功（W^X 复写翻转与 `mmap` RWX 均返回 `0`），且该域与 JITFORT 能力会继承给经 `/system/bin/sh` 派生的子进程（已实测 `luajit-jit-v2` 与 `nvim` 触发 trace 编译、机器码执行与 `pcall(error, ...)` 栈展开，无 `libunwind` CIE 错误）。
+- **权限归属宿主，不跨应用生效**：`code_protect/BSS` 在加载 HNP 内嵌可执行文件时校验调用父进程的 HAP Token；在某一个 HAP 申请权限或通过签名前端，不会让其他无关终端应用（如系统 `com.huawei.hmos.hishell`）自动获得同样能力。终端（如 `zsh`）与从其中启动的工具能否执行并走到 JIT，取决于启动它的宿主终端/应用是否已被允许加载这些二进制且持有对应运行域或权限。
+- **未打 JITFORT 补丁的 JIT 运行时与正式发布宿主**：对于不走 `PRCTL_SET_JITFORT` 的通用 W^X / RWX JIT 运行时或非 `debug_hap` 正式运行域，宿主终端应用需要申请并获签 `ohos.permission.kernel.ALLOW_WRITABLE_CODE_MEMORY`（SDK 定义为 `system_basic`、`system_grant`、`provisionEnable: true`，需签名 profile 的 `allowed-acls` 授权）。
+- **仅作用于二进制程序的扩展权限**：SDK 23+ `2in1` 上还定义了 `ohos.permission.kernel.EXEMPT_ANONYMOUS_EXECUTABLE_MEMORY` 与 `ohos.permission.INHERIT_PARENT_PERMISSION`（`availableLevel: normal`，`provisionEnable: false`），但这些 `.permission` / `.profile` 段必须通过 `binary-sign-tool sign -mode localSign -profileFile ... -moduleFile ...` 写入 ELF；`ocp-sign`（等价于 `binary-sign-tool -selfSign 1`）会跳过 `.profile` 与 `.permission` 段写入，仅生成 ad-hoc `.codesign` 块。
+- **`ocp` 管理应用自身保持最小权限**：当前 `com.richerfu.ocp` 的本地签名 profile 仅授权了 `ohos.permission.ALLOW_EXTERNAL_NATIVE_CODE` 与 `ohos.permission.ALLOW_USE_BM`，因此 `ui/app/entry/src/main/module.json5` 不声明 `ohos.permission.kernel.ALLOW_WRITABLE_CODE_MEMORY`。
+
 ## 实现和验证入口
 
 - `installer/ocp/native/ocp_bm.cpp`：BM IPC、回调、流安装、卸载与命令状态。

@@ -13,8 +13,9 @@
 ```sh
 OCP_EMULATOR_UDID='替换为模拟器UDID'
 OCP_FORMULAS='/path/to/ocp-repo'
-python3 scripts/ocp.py bottle zig --config "$OCP_FORMULAS/installer/zig/component.json" --version 0.16.0 --debug-udid "$OCP_EMULATOR_UDID"
-python3 scripts/ocp.py bottle zig --config "$OCP_FORMULAS/installer/zig/component.json" --version 0.17.0 --debug-udid "$OCP_EMULATOR_UDID"
+python3 scripts/ocp.py build-tap --repo "$OCP_FORMULAS" --abi arm64-v8a --tool zig --version 0.16.0 --debug-udid "$OCP_EMULATOR_UDID"
+python3 scripts/ocp.py build-tap --repo "$OCP_FORMULAS" --abi arm64-v8a --tool zig --version 0.17.0 --debug-udid "$OCP_EMULATOR_UDID"
+python3 example/build-hello-tap.py --abi arm64-v8a
 python3 scripts/ocp.py bottle hello --tap community --version 0.1.0 \
   --config example/tap/installer/hello/component.json --debug-udid "$OCP_EMULATOR_UDID"
 python3 ui/build.py build --debug-udid "$OCP_EMULATOR_UDID"

@@ -28,11 +28,12 @@ ocp tap remove community
 
 ## 配方与发布物
 
-配方源代码保留在 Git；设备只下载发布索引与 Bottle，不运行第三方组装脚本。配方目录包含 `component.json`、`assemble.sh` 和可选的 `versions/<version>.json`。每个版本按 ABI 声明上游归档 URL、SHA-256 和导出命令。组装脚本必须保留工具运行所需的库文件和许可证。
+配方源代码保留在 Git；外部 tap 仓库采用纯声明式 `component.json`（只维护资源 URL 模板、SHA-256、归档根目录与导出命令），禁止包含 `assemble.sh` 等任何自定义脚本。每个配方目录包含 `component.json`（可在 `source` 与 `versions` 中用 `{version}`、`{abi}`、`{arch}`、`{arch_url}` 占位符声明多版本与多架构下载源），由 `ocp.py build-tap` 在打包时注入对应架构与版本并完成校验。
 
 一个第三方工具的 bundle 必须为 `com.richerfu.ocp.pkg.<tap>.<tool>`，HNP 名称为 `ocp_<tap>_<tool>`。`core` 继续使用已有的 `com.richerfu.ocp.pkg.<tool>` 与 `ocp_<tool>`。同一工具的 bundle/HNP 名称保持稳定，版本递增。工具安装 HAP 必须没有 Ability；UI 只在 OCP 管理应用中存在。
 
 ```sh
+python3 scripts/ocp.py build-tap --repo /path/to/ocp-community --abi arm64-v8a --tool tool --version 1.2.3
 python3 scripts/ocp.py bottle tool --tap community --version 1.2.3 \
   --config /path/to/ocp-community/installer/tool/component.json --abi arm64-v8a
 python3 scripts/ocp.py publish --tap community \

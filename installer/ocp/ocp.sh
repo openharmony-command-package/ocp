@@ -35,6 +35,25 @@ ocp_identity() {
   ocp_tap_name "$ocp_source"; ocp_name "$ocp_tool"
   ocp_key="${ocp_source}@${ocp_tool}"
 }
+ocp_expand_url() {
+  ocp_u=$1
+  case "$ocp_machine" in
+    arm64-v8a) ocp_arch=arm64 ;;
+    x86_64) ocp_arch=x86_64 ;;
+    armeabi-v7a) ocp_arch=armv7a ;;
+    *) ocp_fail 'Unsupported architecture' ;;
+  esac
+  while :; do
+    case "$ocp_u" in
+      *'{name}'*) ocp_u="${ocp_u%%\{name\}*}${ocp_tool}${ocp_u#*\{name\}}" ;;
+      *'{version}'*) ocp_u="${ocp_u%%\{version\}*}${ocp_ver}${ocp_u#*\{version\}}" ;;
+      *'{abi}'*) ocp_u="${ocp_u%%\{abi\}*}${ocp_abi}${ocp_u#*\{abi\}}" ;;
+      *'{arch}'*) ocp_u="${ocp_u%%\{arch\}*}${ocp_arch}${ocp_u#*\{arch\}}" ;;
+      *) break ;;
+    esac
+  done
+  printf '%s\n' "$ocp_u"
+}
 ocp_fetch() {
   ocp_hash=$("$ocp_maker" fetch --zig-lib="$ocp_runtime" --zig="$ocp_maker" \
     --global-cache="$ocp_state/cache" --seed=0 --pkg-dir "$ocp_state/cache/p" "$1")
@@ -316,7 +335,9 @@ case "${1:-help}" in
       ocp_payload=$ocp_cached_payload
     else
       [ "${OCP_OFFLINE:-0}" != 1 ] || ocp_fail 'Bottle is not available in the verified local cache'
-      ocp_payload=$(ocp_fetch "$ocp_url_value")
+      ocp_resolved_url=$(ocp_expand_url "$ocp_url_value")
+      ocp_url "$ocp_resolved_url"
+      ocp_payload=$(ocp_fetch "$ocp_resolved_url")
     fi
     if [ "${OCP_INSTALL_BACKEND:-cellar}" != bms ] && [ -f "$ocp_payload/payload.tar.gz" ]; then
       if [ -f "$ocp_payload/$ocp_tool.hap" ]; then

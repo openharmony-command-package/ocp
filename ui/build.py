@@ -24,7 +24,10 @@ def prepare(args):
         shutil.copytree(ROOT / 'ui/assets', workspace / 'assets', dirs_exist_ok=True)
     cargo = (ROOT / 'ui/Cargo.toml').read_text()
     (workspace / 'Cargo.toml').write_text(cargo)
-    if (workspace / 'Cargo.lock').exists():
+    lockfile = ROOT / 'ui/Cargo.lock'
+    if lockfile.is_file():
+        shutil.copy2(lockfile, workspace / 'Cargo.lock')
+    elif (workspace / 'Cargo.lock').exists():
         (workspace / 'Cargo.lock').unlink()
     return workspace
 

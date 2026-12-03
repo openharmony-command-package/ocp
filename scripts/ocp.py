@@ -3,6 +3,7 @@
 
 import argparse
 import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -12,12 +13,18 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import urllib.parse
 import zipfile
 
 from selfsign import check_selfsign, is_signable_elf_header, sign_directory
 
 ROOT = Path(__file__).resolve().parent.parent
 MACHINES = {"arm64-v8a": 183, "x86_64": 62, "armeabi-v7a": 40}
+DEFAULT_ARCH_MAP = {"arm64-v8a": "arm64", "x86_64": "x86_64", "armeabi-v7a": "armv7a"}
+ALLOWED_TEMPLATE_VARS = {"name", "version", "abi", "arch", "arch_url"}
+FORBIDDEN_SCRIPT_SUFFIXES = {
+    ".sh", ".bash", ".zsh", ".py", ".js", ".ts", ".rb", ".pl", ".ps1", ".bat", ".cmd",
+}
 
 
 def run(args, **kwargs):
@@ -138,19 +145,108 @@ def relative_path(value):
     return path
 
 
-def component_source(component, abi):
+def render_template(template, context):
+    """Expand strict allow-listed {var} placeholders in a single pass."""
+    if not isinstance(template, str) or any(ord(c) < 32 or ord(c) == 127 for c in template):
+        raise ValueError(f"Invalid template string: {template!r}")
+
+    def replace(match):
+        key = match.group(1)
+        if key not in ALLOWED_TEMPLATE_VARS or key not in context:
+            raise ValueError(f"Unsupported template placeholder: {{{key}}}")
+        value = context[key]
+        if not value:
+            raise ValueError(f"Empty value for template placeholder: {{{key}}}")
+        return value
+
+    rendered = re.sub(r"\{([A-Za-z0-9_]*)\}", replace, template)
+    if "{" in rendered or "}" in rendered:
+        raise ValueError(f"Invalid or unbalanced braces in template: {template}")
+    return rendered
+
+
+def template_context(component, abi, version):
+    """Build injection variables from OCP target ABI, tool version, and optional arch_map."""
+    if abi not in MACHINES:
+        raise ValueError(f"Unsupported ABI: {abi}")
+    source_cfg = component.get("source")
+    arch_map = source_cfg["arch_map"] if isinstance(source_cfg, dict) and "arch_map" in source_cfg else DEFAULT_ARCH_MAP
+    if not isinstance(arch_map, dict) or abi not in arch_map:
+        raise ValueError(f"Missing arch_map entry for ABI {abi}")
+    arch = arch_map[abi]
+    if not isinstance(arch, str) or not re.fullmatch(r"[A-Za-z0-9_.+-]+", arch):
+        raise ValueError(f"Invalid arch mapping for {abi}: {arch!r}")
+    return {
+        "name": component.get("name", ""),
+        "version": version,
+        "abi": abi,
+        "arch": arch,
+        "arch_url": urllib.parse.quote(arch, safe=""),
+    }
+
+
+def resolve_component_asset(component, abi, version=None):
+    """Resolve URL, SHA-256, and archive root from declarative template or legacy assets."""
+    selected_version = version or component["version"]
+    if "source" in component:
+        versions = component.get("versions")
+        if not isinstance(versions, dict) or selected_version not in versions:
+            raise ValueError(f"Version {selected_version} is not declared for {component.get('name', '?')}")
+        digests = versions[selected_version]
+        if not isinstance(digests, dict) or abi not in digests:
+            raise ValueError(f"ABI {abi} is not declared for {component.get('name', '?')} {selected_version}")
+        sha256 = digests[abi]
+        if not isinstance(sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", sha256):
+            raise ValueError(f"Invalid SHA-256 for {component.get('name', '?')} {selected_version} ({abi})")
+        ctx = template_context(component, abi, selected_version)
+        return {
+            "url": render_template(component["source"]["url"], ctx),
+            "sha256": sha256,
+            "root": render_template(component["source"]["root"], ctx),
+        }
+    if "assets" in component:
+        raw = component["assets"][abi]
+        url = raw["url"]
+        root = raw["root"]
+        if "{" in url or "}" in url or "{" in root or "}" in root:
+            ctx = template_context(component, abi, selected_version)
+            url = render_template(url, ctx)
+            root = render_template(root, ctx)
+        return {"url": url, "sha256": raw["sha256"], "root": root}
+    raise ValueError("Component must declare source+versions, assets, or source_dir")
+
+
+def assert_no_formula_scripts(formula_dir):
+    """Reject any scripts, non-JSON files, symlinks, or executable permissions in external formulas."""
+    formula_dir = Path(formula_dir)
+    if not formula_dir.is_dir():
+        raise ValueError(f"Missing formula directory: {formula_dir}")
+    for path in sorted(formula_dir.rglob("*")):
+        if path.is_symlink():
+            raise ValueError(f"Symlinks are forbidden inside formula directory: {path}")
+        if path.is_file():
+            if path.name == "assemble.sh" or path.suffix.lower() in FORBIDDEN_SCRIPT_SUFFIXES:
+                raise ValueError(f"Custom scripts are forbidden inside formula directory: {path}")
+            if path.suffix.lower() != ".json":
+                raise ValueError(f"Unexpected non-JSON file inside formula directory: {path}")
+            if path.stat().st_mode & 0o111:
+                raise ValueError(f"Executable files are forbidden inside formula directory: {path}")
+
+
+def component_source(component, abi, version=None):
+    selected_version = version or component["version"]
     if "source_dir" in component:
-        directory = Path(component["source_dir"].format(abi=abi)).expanduser()
+        directory = Path(component["source_dir"].format(abi=abi, version=selected_version)).expanduser()
         if not directory.is_absolute():
             directory = ROOT / directory
         if not directory.is_dir():
             raise ValueError(f"Missing component source: {directory}")
         return directory, {"source_dir": str(directory)}
-    asset = component["assets"][abi]
+    asset = resolve_component_asset(component, abi, version=selected_version)
     filename = asset["url"].rsplit("/", 1)[-1]
     archive = ROOT / ".cache/downloads" / asset["sha256"] / filename
     archive.parent.mkdir(parents=True, exist_ok=True)
-    for cached in (ROOT / ".cache/downloads" / filename, ROOT / ".cache/downloads" / component["version"] / filename):
+    for cached in (ROOT / ".cache/downloads" / filename, ROOT / ".cache/downloads" / selected_version / filename):
         if not archive.is_file() and cached.is_file() and digest(cached) == asset["sha256"]:
             shutil.copy2(cached, archive)
     if not archive.is_file() or digest(archive) != asset["sha256"]:
@@ -246,18 +342,19 @@ def prepare(abi):
     return stage
 
 
-def assemble_component(config, abi, stage, fragments):
+def assemble_component(config, abi, stage, fragments, version=None):
     component = json.loads(config.read_text())
-    name, version = component["name"], component["version"]
-    for value in (name, version):
+    name = component["name"]
+    selected_version = version or component["version"]
+    for value in (name, selected_version):
         if not re.fullmatch(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*", value):
             raise ValueError(f"Invalid component name or version: {value}")
     if (fragments / f"{name}.json").exists():
         raise ValueError(f"Duplicate component name: {name}")
-    source, provenance = component_source(component, abi)
-    prefix = PurePosixPath("tools") / name / version
+    source, provenance = component_source(component, abi, version=selected_version)
+    prefix = PurePosixPath("tools") / name / selected_version
     destination = stage / prefix
-    print(f"Assembling {name} {version} ({abi})", flush=True)
+    print(f"Assembling {name} {selected_version} ({abi})", flush=True)
     shutil.copytree(source, destination, symlinks=True)
     for path in destination.rglob("*"):
         if path.is_symlink():
@@ -273,7 +370,7 @@ def assemble_component(config, abi, stage, fragments):
         executable = relative_path(executable)
         check_command(destination / executable, abi, component.get("command_types", {}).get(command, "elf"))
         links.append({"source": str(prefix / executable), "target": command})
-    write_json(fragments / f"{name}.json", {"name": name, "version": version,
+    write_json(fragments / f"{name}.json", {"name": name, "version": selected_version,
         "commands": component["commands"], "command_types": component.get("command_types", {}),
         "links": links, "provenance": provenance})
 
@@ -343,13 +440,21 @@ def bottle(formula, version, abi, tap, config, debug_udid=None, signed_hap=None)
         raise ValueError("Invalid tap namespace")
     if not re.fullmatch(r"[A-Za-z0-9_-]+", formula):
         raise ValueError("Invalid formula name")
-    config = config.resolve()
+    config = Path(config).resolve()
     directory = config.parent
+    assert_no_formula_scripts(directory)
     current = json.loads(config.read_text())
-    if version != current["version"]:
+    if "source" in current and "versions" in current:
+        if version not in current["versions"]:
+            raise ValueError(f"Unsupported version {version} for {formula}")
+        if abi not in current["versions"][version]:
+            raise ValueError(f"Unsupported ABI {abi} for {formula} {version}")
+    elif version != current["version"]:
         config = directory / "versions" / f"{version}.json"
     component = json.loads(config.read_text())
-    if component["name"] != formula or component["version"] != version:
+    if component["name"] != formula:
+        raise ValueError("Formula identity mismatch")
+    if "source" not in component and component["version"] != version:
         raise ValueError("Formula identity mismatch")
     qualified = formula if tap == "core" else f"{tap}_{formula}"
     bundle_suffix = formula if tap == "core" else f"{tap}.{formula}"
@@ -362,10 +467,7 @@ def bottle(formula, version, abi, tap, config, debug_udid=None, signed_hap=None)
     stage = work / data["name"]
     stage.mkdir(parents=True)
     (work / "components").mkdir()
-    env = os.environ.copy()
-    env.update(OCP_ROOT=str(ROOT), OCP_ABI=abi, OCP_STAGE=str(stage), OCP_METADATA_DIR=str(work / "components"),
-               OCP_COMPONENT_CONFIG=str(config))
-    run([directory / "assemble.sh"], env=env)
+    assemble_component(config, abi, stage, work / "components", version=version)
     base = ROOT / "dist/bottles" if tap == "core" else ROOT / "dist/bottles" / tap
     output = base / abi / formula / version
     if debug_udid or signed_hap:
@@ -388,10 +490,13 @@ def bottle(formula, version, abi, tap, config, debug_udid=None, signed_hap=None)
         installer = None
         hap_sha = digest(payload_tar)
         signing_mode = 'device-ocp-sign'
+    upstream = component.get("release", "")
+    if upstream and ("{" in upstream or "}" in upstream):
+        upstream = render_template(upstream, template_context(component, abi, version))
     receipt = {"name": formula, "tap": tap, "version": version, "abi": abi, "bundle": data["bundle_name"],
                "hnp_name": data["name"], "commands": list(component["commands"]),
                "hap_sha256": hap_sha, "payload_sha256": digest(payload_tar),
-               "upstream": component.get("release", ""), "signing": signing_mode}
+               "upstream": upstream, "signing": signing_mode}
     if component.get("publisher"):
         receipt['publisher'] = component['publisher']
     if installer is not None:
@@ -542,6 +647,46 @@ def hdc(args, *command):
     return output
 
 
+def _load_formula_checker():
+    checker_path = ROOT / "scripts/check-formulas.py"
+    spec = importlib.util.spec_from_file_location("ocp_check_formulas", checker_path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def build_tap(repo, abi, tools=None, version=None, dry_run=False, debug_udid=None, signed_hap=None):
+    """Validate a declarative tap repository and assemble selected tool bottles without custom scripts."""
+    repo = Path(repo).expanduser().resolve()
+    checker = _load_formula_checker()
+    checker.validate_tap(repo, strict_tap=True)
+    tap_meta = json.loads((repo / "tap.json").read_text())
+    tap = tap_meta["name"]
+    formulas = sorted((repo / "installer").glob("*/component.json"))
+    all_names = {json.loads(path.read_text())["name"] for path in formulas}
+    if tools:
+        unknown = sorted(set(tools) - all_names)
+        if unknown:
+            raise ValueError(f"Requested tool(s) not in tap: {', '.join(unknown)}")
+        formulas = [path for path in formulas if json.loads(path.read_text())["name"] in tools]
+    if not formulas:
+        raise ValueError("No formulas selected")
+    if (version or signed_hap) and len(formulas) != 1:
+        raise ValueError("--version and --signed-hap require exactly one selected --tool")
+    for config in formulas:
+        component = json.loads(config.read_text())
+        selected_version = version or component["version"]
+        asset = resolve_component_asset(component, abi, version=selected_version)
+        if dry_run:
+            print(
+                f"DRY_RUN tap={tap} tool={component['name']} version={selected_version} "
+                f"abi={abi} url={asset['url']} sha256={asset['sha256']} root={asset['root']}",
+                flush=True,
+            )
+        else:
+            bottle(component["name"], selected_version, abi, tap, config, debug_udid=debug_udid, signed_hap=signed_hap)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
@@ -561,6 +706,15 @@ def main():
     signing.add_argument("--debug-udid", help="Sign tools for this emulator using an SDK debug profile")
     signing.add_argument("--signed-hap", type=Path, help="Use a HAP already signed by the trusted release job")
     command.add_argument("--config", type=Path, required=True, help="Formula from the independent tool repository")
+    command = sub.add_parser("build-tap")
+    command.add_argument("--repo", type=Path, required=True, help="Path to declarative tap repository")
+    command.add_argument("--abi", choices=MACHINES, default="arm64-v8a")
+    command.add_argument("--tool", action="append", help="Build only this tool; repeat to select several")
+    command.add_argument("--version", help="Select a version when building exactly one tool")
+    command.add_argument("--dry-run", action="store_true", help="Validate and print resolved template assets without assembling")
+    tap_signing = command.add_mutually_exclusive_group()
+    tap_signing.add_argument("--debug-udid", help="Sign tools for this emulator using an SDK debug profile")
+    tap_signing.add_argument("--signed-hap", type=Path, help="Use a HAP already signed by the trusted release job")
     command = sub.add_parser("publish")
     command.add_argument("--tap", required=True)
     command.add_argument("--base-url", required=True)
@@ -581,6 +735,8 @@ def main():
         hap(args.abi)
     elif args.action == "bottle":
         bottle(args.formula, args.version, args.abi, args.tap, args.config, args.debug_udid, args.signed_hap)
+    elif args.action == "build-tap":
+        build_tap(args.repo, args.abi, args.tool, args.version, args.dry_run, args.debug_udid, args.signed_hap)
     elif args.action == "publish":
         publish(args.tap, args.base_url, args.output)
     else:

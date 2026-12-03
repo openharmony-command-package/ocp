@@ -58,14 +58,17 @@ class DevEcoSigner:
     def _resolve_profile(build_profile: Path | None = None) -> Path:
         if build_profile is not None:
             return build_profile.expanduser().resolve()
+        valid = []
         for candidate in (ROOT / 'signing.local.json', ROOT / 'ui/app/build-profile.json5'):
             if candidate.is_file():
                 try:
                     configs = json.loads(candidate.read_text()).get('app', {}).get('signingConfigs', [])
                     if configs and configs[0].get('material'):
-                        return candidate.resolve()
+                        valid.append(candidate.resolve())
                 except Exception:
                     continue
+        if valid:
+            return max(valid, key=lambda path: path.stat().st_mtime)
         return (ROOT / 'ui/app/build-profile.json5').resolve()
 
     def __init__(self, build_profile: Path | None = None):

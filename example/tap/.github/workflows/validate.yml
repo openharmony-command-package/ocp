@@ -27,4 +27,4 @@ jobs:
         run: |
           python3 -c 'import os,re; assert re.fullmatch(r"[0-9a-f]{40}", os.environ["OCP_TOOLS_REV"]), "Pin OCP_TOOLS_REV to a reviewed commit"'
       - name: Validate metadata without executing contributor scripts
-        run: python3 ocp/scripts/check-formulas.py --root tap
+        run: python3 ocp/scripts/check-formulas.py --root tap --strict-tap
